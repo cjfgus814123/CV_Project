@@ -3,7 +3,7 @@
     python tools/import_gt.py --from ~/Downloads/2_완료 --event-clips data/clips/lotA_cam7_t*
 
 - 칸 GT: 파일 안의 clip_id 열로 clip을 찾아 data/clips/<clip>/gt_occupancy.csv 로 복사.
-  같은 clip을 여러 사람이 했으면 (`<clip>__<이름>.csv`) 첫 사람 것을 gt_occupancy.csv, 나머지는
+  같은 clip을 여러 사람이 했으면 (`<clip>__<이름>.csv`) --primary 사람(없으면 첫 사람) 것을 gt_occupancy.csv, 나머지는
   gt_occupancy__<이름>.csv 로 두고 사람 간 일치도를 출력.
 - 불법주차 GT: 머리글에 event_id가 있는 CSV를 clip_id별로 나눠 data/clips/<clip>/gt_events.csv.
   --event-clips에 준 clip 중 사건이 없는 clip은 머리글만 있는 gt_events.csv (= 사건 없음, 오경보 평가용).
@@ -81,6 +81,7 @@ def main() -> None:
     ap.add_argument("--event-clips", nargs="*", default=[], help="불법주차 GT를 확인한 clip (사건 없으면 빈 gt_events.csv)")
     ap.add_argument("--data", default="data")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--primary", help="정답(gt_occupancy.csv)으로 쓸 사람 이름. 없으면 파일 이름순 첫 사람")
     a = ap.parse_args()
 
     data, clips_dir = Path(a.data), Path(a.data) / "clips"
@@ -98,6 +99,7 @@ def main() -> None:
 
     n_ok = 0
     for cid, versions in sorted(occ.items()):
+        versions.sort(key=lambda v: v[0] != a.primary)  # primary를 맨 앞으로 (안정 정렬)
         clip = clips_dir / cid
         if not clip.exists():
             print(f"[{cid}] clip 폴더 없음 -> 건너뜀")
