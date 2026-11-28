@@ -36,6 +36,7 @@ def _fill(img: np.ndarray, polys: dict[str, list[np.ndarray]], states: dict[str,
 
 
 BOX3D_COLOR = (255, 128, 255)  # 연분홍 (BGR)
+CLS_NAMES = {2: "car", 5: "bus", 7: "truck"}  # COCO
 
 
 def draw_frame_view(frame_img: np.ndarray, dets: list[dict], slots_img: dict, states: dict[str, int],
@@ -50,6 +51,11 @@ def draw_frame_view(frame_img: np.ndarray, dets: list[dict], slots_img: dict, st
             q = np.int32(d["box3d_img"])
             for a, b in [(i, (i + 1) % 4) for i in range(4)] + [(i + 4, (i + 1) % 4 + 4) for i in range(4)] + [(i, i + 4) for i in range(4)]:
                 cv2.line(out, tuple(q[a]), tuple(q[b]), BOX3D_COLOR, 1, cv2.LINE_AA)
+        if "conf" in d:  # YOLO 클래스·신뢰도 (박스 왼쪽 위)
+            x1, y1 = np.int32(d["bbox_img"][:2])
+            txt = f"{CLS_NAMES.get(d.get('cls'), d.get('cls'))} {d['conf']:.2f}"
+            cv2.putText(out, txt, (x1, y1 - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(out, txt, (x1, y1 - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
         col = (0, 255, 255) if d["slot"] else (255, 0, 255)  # 칸에 배정 안 된 접점(통로 등)은 자홍
         if d.get("illegal"):
             col = ILLEGAL_COLOR
