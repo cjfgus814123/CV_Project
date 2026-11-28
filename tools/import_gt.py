@@ -85,18 +85,14 @@ def main() -> None:
     a = ap.parse_args()
 
     data, clips_dir = Path(a.data), Path(a.data) / "clips"
-    occ, events = defaultdict(list), []
+    occ, events, event_files = defaultdict(list), [], []
     for p in sorted(Path(a.src).glob("*.csv")):
         rows = _read(p)
         if not rows:
             continue
         if "event_id" in rows[0]:
-            who = p.stem.split("__", 1)[1] if "__" in p.stem else None
-            if who and a.primary and who != a.primary:  # 정답이 아닌 사람의 사건 파일: 합치지 않고 보여만 줌
-                print(f"[사건 비교용] {p.name}: " + "; ".join(
-                    f"{r['type']} {r['zone_id']} {r['start_sec']}~{r['end_sec']}" for r in rows if r.get("event_id")))
-                continue
-            events += [r for r in rows if r.get("event_id")]
+            who = p.stem.split("__", 1)[1] if "__" in p.stem else "?"
+            event_files.append((who, p.name, [r for r in rows if r.get("event_id")]))
             continue
         name = p.stem.split("__", 1)[1] if "__" in p.stem else "?"
         for cid in sorted({r["clip_id"] for r in rows}):
@@ -121,6 +117,15 @@ def main() -> None:
             n_ok += put and not probs
         if len(versions) > 1:
             print(f"[{cid}] 사람 간 일치도 ({versions[0][0]} vs {versions[1][0]}): {agreement(versions[0][1], versions[1][1])}")
+
+    # 사건 파일: --primary 사람 것이 있으면 그것만 정답, 나머지는 비교용으로 출력. 없으면 모두 합침.
+    use_primary = any(w == a.primary for w, _, _ in event_files)
+    for who, fname, rows in event_files:
+        if use_primary and who != a.primary:
+            print(f"[사건 비교용] {fname}: " + "; ".join(
+                f"{r['type']} {r['zone_id']} {r['start_sec']}~{r['end_sec']}" for r in rows))
+        else:
+            events += rows
 
     by_clip = defaultdict(list)
     for r in events:
