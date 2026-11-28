@@ -14,6 +14,7 @@ from pathlib import Path
 
 from parking.baseline import BASELINE, with_overrides
 from parking.io import load_clip_meta, load_config
+from parking.detect import cache_name
 from parking.pipeline import run
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -47,6 +48,7 @@ def main() -> None:
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="outputs")
+    ap.add_argument("--variants", nargs="+", default=None, help="돌릴 방식 이름 (기본 전부)")
     a = ap.parse_args()
 
     cfg, out_root, data = load_config(a.config), Path(a.out), Path(a.data)
@@ -56,8 +58,15 @@ def main() -> None:
         raise SystemExit("GT(gt_occupancy.csv)가 있는 clip이 없음")
     rows = []
     for name, (desc, ov) in VARIANTS.items():
+        if a.variants and name not in a.variants:
+            continue
         for clip in clips:
-            run(clip, with_overrides(cfg, ov), out_root, data, video=False,
+            c = with_overrides(cfg, ov)
+            # 설정 fps의 검출 캐시가 없고 2fps 캐시만 있으면 2fps로 (새 GPU 검출을 돌리지 않음)
+            if not (out_root / clip.name / cache_name(c["sampling"]["fps"])).exists() and \
+                    (out_root / clip.name / cache_name(2)).exists():
+                c["sampling"]["fps"] = 2
+            run(clip, c, out_root, data, video=False,
                 out_dir=out_root / clip.name / "variants" / name, verbose=False)
         t = evaluate(clips, "occupancy.csv", a.split, data, out_root, f"variants/{name}")["total"]
         rows.append((name, desc, t))
