@@ -91,6 +91,11 @@ def main() -> None:
         if not rows:
             continue
         if "event_id" in rows[0]:
+            who = p.stem.split("__", 1)[1] if "__" in p.stem else None
+            if who and a.primary and who != a.primary:  # 정답이 아닌 사람의 사건 파일: 합치지 않고 보여만 줌
+                print(f"[사건 비교용] {p.name}: " + "; ".join(
+                    f"{r['type']} {r['zone_id']} {r['start_sec']}~{r['end_sec']}" for r in rows if r.get("event_id")))
+                continue
             events += [r for r in rows if r.get("event_id")]
             continue
         name = p.stem.split("__", 1)[1] if "__" in p.stem else "?"
