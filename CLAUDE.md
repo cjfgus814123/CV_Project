@@ -367,6 +367,7 @@ E02,lotA_cam1_staged,pass_through,AISLE1,150.0,158.0
   갈린 곳은 주로 침범 판단·들고 나는 순간·한 칸씩 다른 배정 (cam4 D11/D12, cam5 A09/A10). 팀원 파일 gt_occupancy__유동오.csv.
   두 번째 팀원(성민재) cam4~6 3 clip (11/30): 관리자와 0.973/1.000/1.000, 세 명 모두 일치 0.984 (빈칸/차 있음 0.999, 유동오 밀림 칸 제외). 관리자와 갈린 곳은 침범 판단만 (cam4 B08 등), 유동오 cam4 D11/D12 밀림은 착오로 확인해 제외. 파일 gt_occupancy__성민재.csv.
 - 결과 영상: 검출마다 YOLO 클래스·신뢰도 표시 (render.py).
+- `eval/pr_curve.py` (2026-12-01): 신뢰도 기준 0.25~0.95 칸 판정 PR·AP (test 23 clip): mAP 제안 0.910, 1차만 0.943, 논문 ② 0.685. 박스 검출 mAP 아님.
 - `eval/compare.py`: `--variants`로 방식 선택, 설정 fps 캐시가 없고 2fps 캐시만 있으면 2fps로 판정 (새 GPU 검출 방지).
 
 ## 9. 디렉터리 구조

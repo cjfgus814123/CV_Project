@@ -1,0 +1,167 @@
+"""칸 점유 Precision-Recall 곡선과 AP (YOLO 신뢰도 기준을 바꿔 가며 판정).
+
+    python eval/pr_curve.py --clips data/clips/lotA_cam4_a ... --split test
+
+- 검출 캐시(conf >= 0.25)를 읽어 model.conf 를 0.25~0.95로 올려 가며 같은 파이프라인으로 다시 판정한다.
+- 클래스별 (빈칸, 점유) Precision·Recall 점 -> AP (VOC all-point), mAP = 두 클래스 AP 평균.
+- 주의: 객체 검출의 mAP(박스 IoU 기준)가 아니다. 박스 GT가 없으므로 칸 판정 단위 곡선이다.
+  캐시가 0.25 미만을 버려서 곡선은 기준 0.25에서 끝난다 (그 아래 구간은 계산 못 함).
+결과: outputs/pr_curve/pr_<split>.json, pr_<split>.png
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from parking.baseline import with_overrides
+from parking.detect import cache_name
+from parking.io import load_clip_meta, load_config
+from parking.pipeline import run
+
+sys.path.insert(0, str(Path(__file__).parent))
+from compare import VARIANTS  # noqa: E402
+from evaluate import evaluate  # noqa: E402
+
+SHOW = {"proposed": "제안 (최종)", "stage1_contact": "1차만", "baseline_paper2": "논문 ②"}
+
+
+def _job(args):
+    clip, name, conf, cfg_path, out_root, data = args
+    cfg = load_config(cfg_path)
+    c = with_overrides(cfg, {**VARIANTS[name][1], "model": {"conf": conf}, "illegal": {"enabled": False}})
+    if not (Path(out_root) / clip.name / cache_name(c["sampling"]["fps"])).exists():
+        c["sampling"]["fps"] = 2
+    run(clip, c, Path(out_root), Path(data), video=False,
+        out_dir=Path(out_root) / clip.name / "pr" / f"{name}_{conf:.2f}", verbose=False)
+
+
+def ap(rec: list[float], prec: list[float]) -> float:
+    """VOC 방식 (all-point): Precision을 오른쪽 최댓값으로 감싼 뒤 Recall 0부터 적분.
+    가장 작은 Recall 아래 구간은 그 점의 Precision으로 채운다 (측정 못 한 구간)."""
+    r, p = np.array(rec, float), np.array(prec, float)
+    r, p = r[~np.isnan(p)], p[~np.isnan(p)]  # 예측이 하나도 없어 Precision 정의 안 되는 점은 뺌
+    o = np.argsort(r)
+    r, p = r[o], p[o]
+    p = np.maximum.accumulate(p[::-1])[::-1]
+    return float(np.sum(np.diff(np.r_[0.0, r]) * p))
+
+
+COLORS = {"proposed": "#257de0", "stage1_contact": "#f47230", "baseline_paper2": "#00b894"}  # 검증한 3색
+FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+MARKERS = {"proposed": "o", "stage1_contact": "s", "baseline_paper2": "^"}
+
+
+def plot(res: dict, path: Path) -> None:
+    """PR 곡선 (빈칸·점유) + 기본 기준(0.25)의 Precision·Recall·F1 + AP 막대."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+    font_manager.fontManager.addfont(FONT)  # 한글 (Noto CJK, .ttc는 자동 등록 안 됨)
+    plt.rcParams.update({"font.family": font_manager.FontProperties(fname=FONT).get_name(), "axes.spines.top": False, "axes.spines.right": False,
+                         "axes.edgecolor": "#999999", "axes.labelcolor": "#191919", "xtick.color": "#666666",
+                         "ytick.color": "#666666", "axes.grid": True, "grid.color": "#e6e6e6", "grid.linewidth": 0.8})
+    fig, ax = plt.subplots(2, 2, figsize=(13, 10))
+    names = list(res)
+    for k, (cls, title) in enumerate([("free", "빈칸 클래스"), ("occ", "점유 클래스")]):
+        a = ax[0, k]
+        for v, r in res.items():
+            pts = sorted(r["points"], key=lambda p: p[f"{cls}_recall"])
+            a.plot([p[f"{cls}_recall"] for p in pts], [p[f"{cls}_precision"] for p in pts], color=COLORS[v],
+                   marker=MARKERS[v], ms=8, lw=2, mec="white", mew=1.5,
+                   label=f"{SHOW[v]}  AP {r[f'ap_{cls}']:.3f}")
+            if v != names[0]:
+                continue  # 기준값 표시는 첫 방식에만 (겹침 방지)
+            d = next(p for p in r["points"] if abs(p["conf"] - 0.25) < 1e-6)
+            a.annotate("0.25", (d[f"{cls}_recall"], d[f"{cls}_precision"]), xytext=(6, 6),
+                       textcoords="offset points", fontsize=9, color="#666666")
+            e = max(r["points"], key=lambda p: p["conf"])
+            a.annotate(f"{e['conf']:.2f}", (e[f"{cls}_recall"], e[f"{cls}_precision"]), xytext=(6, -12),
+                       textcoords="offset points", fontsize=9, color="#666666")
+        a.set(title=f"{title} Precision-Recall (YOLO 신뢰도 기준 0.25~0.95)", xlabel="Recall", ylabel="Precision")
+        a.legend(frameon=False, loc="lower left" if cls == "free" else "lower right")
+    w = 0.8 / len(names)
+    groups = [("빈칸 P", "free_precision"), ("빈칸 R", "free_recall"), ("점유 P", "occ_precision"),
+              ("점유 R", "occ_recall"), ("Accuracy", "accuracy")]
+    a = ax[1, 0]
+    for i, v in enumerate(names):
+        d = next(p for p in res[v]["points"] if abs(p["conf"] - 0.25) < 1e-6)
+        xs = [g + (i - (len(names) - 1) / 2) * w for g in range(len(groups))]
+        ys = [d[key] for _, key in groups]
+        a.bar(xs, ys, w * 0.9, color=COLORS[v], label=SHOW[v])
+        for x, y in zip(xs, ys):
+            a.text(x, y + 0.01, f"{y:.2f}", ha="center", fontsize=8, color="#191919")
+    a.set_xticks(range(len(groups)), [g for g, _ in groups])
+    a.set(ylim=(0, 1.15), title="기본 설정 (신뢰도 0.25) 지표", ylabel="값")
+    a.grid(axis="x", visible=False)
+    a.legend(frameon=False, loc="upper center", ncol=3)
+    a = ax[1, 1]
+    groups = [("AP 빈칸", "ap_free"), ("AP 점유", "ap_occ"), ("mAP", "map")]
+    for i, v in enumerate(names):
+        xs = [g + (i - (len(names) - 1) / 2) * w for g in range(len(groups))]
+        ys = [res[v][key] for _, key in groups]
+        a.bar(xs, ys, w * 0.9, color=COLORS[v], label=SHOW[v])
+        for x, y in zip(xs, ys):
+            a.text(x, y + 0.01, f"{y:.3f}", ha="center", fontsize=8, color="#191919")
+    a.set_xticks(range(len(groups)), [g for g, _ in groups])
+    a.set(ylim=(0, 1.15), title="칸 판정 AP·mAP (mAP = 두 클래스 AP 평균)", ylabel="값")
+    a.grid(axis="x", visible=False)
+    a.legend(frameon=False, loc="upper center", ncol=3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+
+
+def main() -> None:
+    a_ = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a_.add_argument("--clips", nargs="+", required=True)
+    a_.add_argument("--split", choices=["tune", "test"], default=None)
+    a_.add_argument("--config", default="configs/default.yaml")
+    a_.add_argument("--data", default="data")
+    a_.add_argument("--out", default="outputs")
+    a_.add_argument("--variants", nargs="+", default=list(SHOW))
+    a_.add_argument("--confs", nargs="+", type=float, default=[0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95])
+    a_.add_argument("--workers", type=int, default=12)
+    a_.add_argument("--plot-only", action="store_true", help="계산 없이 저장된 json으로 그림만")
+    a = a_.parse_args()
+    out = Path(a.out) / "pr_curve"
+    if a.plot_only:
+        res = json.loads((out / f"pr_{a.split or 'all'}.json").read_text())
+        for r in res.values():  # AP는 점에서 다시 계산
+            r["ap_free"] = ap([p["free_recall"] for p in r["points"]], [p["free_precision"] for p in r["points"]])
+            r["ap_occ"] = ap([p["occ_recall"] for p in r["points"]], [p["occ_precision"] for p in r["points"]])
+            r["map"] = (r["ap_free"] + r["ap_occ"]) / 2
+            print(f"AP 빈칸 {r['ap_free']:.3f}  AP 점유 {r['ap_occ']:.3f}  mAP {r['map']:.3f}")
+        (out / f"pr_{a.split or 'all'}.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+        plot(res, out / f"pr_{a.split or 'all'}.png")
+        return
+    clips = [Path(c) for c in a.clips if (Path(c) / "gt_occupancy.csv").exists()
+             and (a.split is None or load_clip_meta(c).get("split") == a.split)]
+    jobs = [(c, v, t, a.config, a.out, a.data) for v in a.variants for t in a.confs for c in clips]
+    with ProcessPoolExecutor(a.workers) as ex:
+        for i, _ in enumerate(ex.map(_job, jobs), 1):
+            print(f"\r{i}/{len(jobs)}", end="", flush=True)
+    print()
+    res = {}
+    for v in a.variants:
+        pts = []
+        for t in a.confs:
+            m = evaluate(clips, "occupancy.csv", a.split, Path(a.data), Path(a.out), f"pr/{v}_{t:.2f}")["total"]
+            pts.append({"conf": t, **{k: m[k] for k in ("free_precision", "free_recall", "occ_precision",
+                                                         "occ_recall", "accuracy", "free_f1", "occ_free", "free_occ")}})
+        ap_f = ap([p["free_recall"] for p in pts], [p["free_precision"] for p in pts])
+        ap_o = ap([p["occ_recall"] for p in pts], [p["occ_precision"] for p in pts])
+        res[v] = {"points": pts, "ap_free": ap_f, "ap_occ": ap_o, "map": (ap_f + ap_o) / 2}
+        print(f"{v:18s} AP 빈칸 {ap_f:.3f}  AP 점유 {ap_o:.3f}  mAP {(ap_f + ap_o) / 2:.3f}")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"pr_{a.split or 'all'}.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
+    plot(res, out / f"pr_{a.split or 'all'}.png")
+    print(f"-> {out}")
+
+
+if __name__ == "__main__":
+    main()

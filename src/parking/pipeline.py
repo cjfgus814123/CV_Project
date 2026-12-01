@@ -115,6 +115,8 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     if not cache.exists():
         run_detection(clip / "video.mp4", cfg, cache, meta.get("valid_sec"))
     recs = load_cache(cache)
+    # 캐시 검출 중 model.conf 미만은 버림 (캐시가 만들어진 기준보다 높일 때만 효과, PR 곡선용)
+    recs = [{**r, "dets": [d for d in r["dets"] if d["conf"] >= cfg["model"]["conf"]]} for r in recs]
     cam, m = load_cam(data / "cams" / meta["cam"]), load_map(data / "lots" / meta["lot"])
     H, image_size = cam["H"], tuple(cam["image_size"])
     slots = slots_from_map(m)
