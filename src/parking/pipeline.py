@@ -49,7 +49,7 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
     """
     c, o, fcfg = cfg["contact"], cfg["occupancy"], cfg["footprint"]
     q = cfg.get("quality", {"enabled": False})
-    out, states, overlaps, overlaps_b, poor = [], dict.fromkeys(slots, FREE), [], [], set()
+    out, states, overlaps, overlaps_b, poor, sids = [], dict.fromkeys(slots, FREE), [], [], set(), []
     for d in dedup(dets, cfg["model"]["dedup_ios"]):
         pt_img, trunc = contact_point_img(d["mask_polys_img"], d["bbox_img"], c["mode"], image_size, c["edge_margin_px"])
         if c["mode"] == "mask_lowest_mean" and d["mask_polys_img"]:  # Laptiev 외 (2026)
@@ -87,21 +87,35 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
                 fp = fp_rect
             det["footprint_map"] = np.float32(fp.exterior.coords[:4])
             overlaps.append(slot_overlaps(fp, slots))
+            sids.append(sid)
         elif sid is not None:
             overlaps.append({sid: 1.0})
         out.append(det)
     if regions is not None:
         return out, volume_states([d["mask_polys_img"] for d in out], regions, cfg["slot_volume"]["tau"])[0]
     if fcfg["enabled"]:
+        mode = fcfg.get("occupy_mode", "box")
+        if mode == "contact_adjacent":  # 사각형이 겹친 칸은 접점 칸과 같은 줄 바로 옆 칸만 인정
+            overlaps = [{k: r for k, r in ov.items() if s is None or k == s or adjacent(k, s, slots)}
+                        for ov, s in zip(overlaps, sids)]
         st = footprint_states(overlaps, slots, fcfg["tau_occupy"], fcfg["tau_straddle"])
         if fcfg.get("method") == "rect_and_box3d":
             sb = footprint_states(overlaps_b, slots, fcfg["tau_occupy"], fcfg["tau_straddle"])
             st = {k: OCCUPIED if v == ENCROACH and sb[k] != ENCROACH else v for k, v in st.items()}
+        if mode in ("contact", "contact_adjacent"):  # 접점이 든 칸은 사각형이 밀려도 항상 점유
+            for s in sids:
+                if s is not None and st[s] == FREE:
+                    st[s] = OCCUPIED
         return out, st
     for ov in overlaps:
         states.update(dict.fromkeys(ov, OCCUPIED))
     states.update(dict.fromkeys(poor, ENCROACH))
     return out, states
+
+
+def adjacent(a: str, b: str, slots: dict) -> bool:
+    """같은 줄(칸 id 첫 글자)에서 맞닿은 칸. ponytail: id 첫 글자 = 줄 가정 (lotA), 다른 lot은 map의 row로 바꿀 것."""
+    return a[0] == b[0] and slots[a].distance(slots[b]) < 0.05
 
 
 def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir: Path | None = None,

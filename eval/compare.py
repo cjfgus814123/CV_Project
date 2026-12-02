@@ -23,7 +23,10 @@ from evaluate import evaluate  # noqa: E402
 # 이름: (설명, 설정 덮어쓰기). 기본 설정 = 제안 방식 (configs/default.yaml)
 S1 = {"footprint": {"enabled": False}}  # 1차만 (접점 1개로 판정)
 VARIANTS = {
-    "proposed": ("제안 (1차+2차): 지면 접점 + 차 바닥 영역 겹침 (점유 20%, 침범 25%, 침범은 사각형·3D 박스 둘 다) + 다수결", {}),
+    "proposed": ("제안 (1차+2차): 접점 칸 항상 점유 + 사각형 20% 겹친 같은 줄 옆 칸, 침범 25% (사각형·3D 박스 둘 다) + 다수결", {}),
+    "proposed_box": ("제안, 점유 = 사각형 겹침만 (2026-12-02 이전 기본)", {"footprint": {"occupy_mode": "box"}}),
+    "proposed_contact": ("제안, 점유 = 접점 칸 항상 + 사각형 20% 칸", {"footprint": {"occupy_mode": "contact"}}),
+    "proposed_contact_adj": ("제안, 점유 = 접점 칸 항상 + 사각형 20% 칸 중 같은 줄 옆 칸만", {"footprint": {"occupy_mode": "contact_adjacent"}}),
     "proposed_rect": ("제안, 침범도 사각형만 (2026-11-26 이전 기본)", {"footprint": {"method": "rect"}}),
     "proposed_occupy0.15": ("제안, 점유 겹침 기준 15% (논문 ③)", {"footprint": {"tau_occupy": 0.15}}),
     "proposed_no_smooth": ("제안, 시간 보정 없음", {"occupancy": {"smooth_sec": 0}}),

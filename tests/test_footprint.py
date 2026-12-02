@@ -77,3 +77,13 @@ def test_crosswise_car_in_aisle_lies_along_row():
     xs, ys = np.asarray(lying.exterior.coords).T
     assert np.isclose(np.ptp(xs), 4.7) and np.isclose(np.ptp(ys), 1.8)
     assert not looks_crosswise(np.array([[0.4, 0.2], [2.2, 0.2], [2.2, 4.9]]), U, V, 3.0, 1.5)  # 칸에 바르게 선 차
+
+
+def test_adjacent_same_row_only():
+    """같은 줄에서 맞닿은 칸만 옆 칸 (B·C줄은 뒷변이 맞닿아도 다른 줄)."""
+    from shapely.geometry import box
+    from parking.pipeline import adjacent
+    slots = {"B01": box(0, 0, 2.5, 5), "B02": box(2.5, 0, 5, 5), "B03": box(5, 0, 7.5, 5), "C01": box(0, 5, 2.5, 10)}
+    assert adjacent("B01", "B02", slots)
+    assert not adjacent("B01", "B03", slots)
+    assert not adjacent("B01", "C01", slots)

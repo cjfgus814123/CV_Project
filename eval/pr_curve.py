@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from compare import VARIANTS  # noqa: E402
 from evaluate import evaluate  # noqa: E402
 
-SHOW = {"proposed": "제안 (최종)", "stage1_contact": "1차만", "baseline_paper2": "논문 ②"}
+SHOW = {"proposed": "제안 (최종)", "stage1_contact": "1차만", "baseline_paper2": "논문 ②", "proposed_box": "제안 (이전: 사각형만 점유)"}
 
 
 def _job(args):
@@ -51,9 +51,9 @@ def ap(rec: list[float], prec: list[float]) -> float:
     return float(np.sum(np.diff(np.r_[0.0, r]) * p))
 
 
-COLORS = {"proposed": "#257de0", "stage1_contact": "#f47230", "baseline_paper2": "#00b894"}  # 검증한 3색
+COLORS = {"proposed": "#257de0", "stage1_contact": "#f47230", "baseline_paper2": "#00b894", "proposed_box": "#f2a600"}  # 검증한 4색 (순서 고정)
 FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-MARKERS = {"proposed": "o", "stage1_contact": "s", "baseline_paper2": "^"}
+MARKERS = {"proposed": "o", "stage1_contact": "s", "baseline_paper2": "^", "proposed_box": "D"}
 
 
 def plot(res: dict, path: Path) -> None:
@@ -97,9 +97,9 @@ def plot(res: dict, path: Path) -> None:
         for x, y in zip(xs, ys):
             a.text(x, y + 0.01, f"{y:.2f}", ha="center", fontsize=8, color="#191919")
     a.set_xticks(range(len(groups)), [g for g, _ in groups])
-    a.set(ylim=(0, 1.15), title="기본 설정 (신뢰도 0.25) 지표", ylabel="값")
+    a.set(ylim=(0, 1.3), title="기본 설정 (신뢰도 0.25) 지표", ylabel="값")
     a.grid(axis="x", visible=False)
-    a.legend(frameon=False, loc="upper center", ncol=3)
+    a.legend(frameon=False, loc="upper center", ncol=2)
     a = ax[1, 1]
     groups = [("AP 빈칸", "ap_free"), ("AP 점유", "ap_occ"), ("mAP", "map")]
     for i, v in enumerate(names):
@@ -109,9 +109,9 @@ def plot(res: dict, path: Path) -> None:
         for x, y in zip(xs, ys):
             a.text(x, y + 0.01, f"{y:.3f}", ha="center", fontsize=8, color="#191919")
     a.set_xticks(range(len(groups)), [g for g, _ in groups])
-    a.set(ylim=(0, 1.15), title="칸 판정 AP·mAP (mAP = 두 클래스 AP 평균)", ylabel="값")
+    a.set(ylim=(0, 1.3), title="칸 판정 AP·mAP (mAP = 두 클래스 AP 평균)", ylabel="값")
     a.grid(axis="x", visible=False)
-    a.legend(frameon=False, loc="upper center", ncol=3)
+    a.legend(frameon=False, loc="upper center", ncol=2)
     fig.tight_layout()
     fig.savefig(path, dpi=130)
 
@@ -123,7 +123,7 @@ def main() -> None:
     a_.add_argument("--config", default="configs/default.yaml")
     a_.add_argument("--data", default="data")
     a_.add_argument("--out", default="outputs")
-    a_.add_argument("--variants", nargs="+", default=list(SHOW))
+    a_.add_argument("--variants", nargs="+", default=["proposed", "stage1_contact", "baseline_paper2"])
     a_.add_argument("--confs", nargs="+", type=float, default=[0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95])
     a_.add_argument("--workers", type=int, default=12)
     a_.add_argument("--plot-only", action="store_true", help="계산 없이 저장된 json으로 그림만")

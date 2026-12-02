@@ -59,6 +59,7 @@ quality:                    # (비교용) Laptiev 외 2026 식 (21): 배정 칸 
 footprint:                  # 2차
   method: rect_and_box3d    # rect_and_box3d (기본, 2026-11-26: 점유 = rect, 침범 = rect와 box3d 둘 다 침범인 칸만) | rect (보이는 바닥 경계 + 칸 방향 사각형, 비교용) | box3d (3D 박스 맞추기, 비교용)
   enabled: true             # 2차 적용: 칸 판정을 차 바닥 영역 겹침으로 (false = 1차 접점 판정만, 비교용)
+  occupy_mode: contact_adjacent  # 2026-12-02 tune 동률(현재·A·B 치명 50 / 오판 5) -> test 보기 전 논리로 B 선택. box (사각형 겹침만) | contact (+ 접점 칸은 항상 점유) | contact_adjacent (contact + 사각형 추가 칸은 접점 칸 같은 줄 옆 칸만)
   tau_occupy: 0.2           # 차 바닥 면적 대비 이 이상 겹친 칸은 모두 점유 (선 밟은 차의 옆 칸 포함). 2026-11-25 tune(줄 끝 점 추가한 H)
   crosswise_min_m: 3.0      # 접점이 통로에 있는 차: 보이는 바닥 경계가 칸 폭 방향으로 이 이상이고
   crosswise_ratio: 1.5      #   칸 길이 방향의 이 배 이상이면 가로로 선 차로 보고 사각형을 눕힘
