@@ -27,7 +27,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from compare import VARIANTS  # noqa: E402
 from evaluate import evaluate  # noqa: E402
 
-SHOW = {"proposed": "제안 (최종)", "stage1_contact": "1차만", "baseline_paper2": "논문 ②", "proposed_box": "제안 (이전: 사각형만 점유)"}
+SHOW = {"proposed": "접점 칸 + 사각형 옆 칸 (최종)", "stage1_contact": "지면 접점만",
+        "baseline_paper2": "영상 박스 중심 (논문 ②)", "proposed_box": "차 바닥 사각형 겹침만"}
+NOTE = ("지면 접점만: 차 바닥 접점 1개가 든 지도 칸만 점유  |  차 바닥 사각형 겹침만: 1.8×4.7m 사각형이 20% 이상 겹친 칸 전부 점유\n"
+        "접점 칸 + 사각형 옆 칸: 접점 칸은 항상 점유 + 사각형이 20% 이상 겹친 같은 줄 맞닿은 칸  |  "
+        "영상 박스 중심: 검출 박스 중심이 영상 위 칸 안이면 점유")
 
 
 def _job(args):
@@ -112,7 +116,8 @@ def plot(res: dict, path: Path) -> None:
     a.set(ylim=(0, 1.3), title="칸 판정 AP·mAP (mAP = 두 클래스 AP 평균)", ylabel="값")
     a.grid(axis="x", visible=False)
     a.legend(frameon=False, loc="upper center", ncol=2)
-    fig.tight_layout()
+    fig.text(0.5, 0.005, NOTE, ha="center", va="bottom", fontsize=9, color="#666666")
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
     fig.savefig(path, dpi=130)
 
 
