@@ -13,21 +13,50 @@ from parking.homography import transform_points
 MODES = ("mask_bottom_center", "bbox_bottom_center", "bbox_center", "mask_lowest_mean")
 
 
+def hull_xc_top_bottom(mask_polys_img: list, frac: float = 0.5, cx: float | None = None) -> tuple[float, float, float]:
+    """마스크 볼록 껍질의 세로선 x와, 그 세로선이 껍질과 만나는 위·아래 y (영상 픽셀).
+    x = 가로 중앙. frac != 0.5면 영상 가운데(cx)에 가까운 끝 + frac·(먼 끝 - 가까운 끝) (2026-12-03 시험)."""
+    pts = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in mask_polys_img])
+    hull = cv2.convexHull(pts).reshape(-1, 2).astype(np.float64)
+    lo_x, hi_x = hull[:, 0].min(), hull[:, 0].max()
+    xc = (lo_x + hi_x) / 2
+    if frac != 0.5 and cx is not None:
+        inner, outer = (lo_x, hi_x) if abs(lo_x - cx) < abs(hi_x - cx) else (hi_x, lo_x)
+        xc = inner + frac * (outer - inner)
+    ys = []
+    for p, q in zip(hull, np.roll(hull, -1, axis=0)):
+        lo, hi = sorted((p[0], q[0]))
+        if lo <= xc <= hi:
+            ys.append(p[1] if hi == lo else p[1] + (q[1] - p[1]) * (xc - p[0]) / (q[0] - p[0]))
+    return float(xc), float(min(ys)), float(max(ys))
+
+
 def hull_bottom_center(mask_polys_img: list) -> np.ndarray:
     """마스크(다각형 목록)의 볼록 껍질에서, 가로 중앙 x의 가장 아래 y.
 
     볼록 껍질을 쓰는 이유: 가로등·나무가 마스크 아래쪽을 파고들거나 둘로 갈라도
     껍질이 그 홈을 메워, 접점이 홈 위로 튀어 뒤 칸에 찍히지 않는다.
     """
-    pts = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in mask_polys_img])
-    hull = cv2.convexHull(pts).reshape(-1, 2).astype(np.float64)
-    xc = (hull[:, 0].min() + hull[:, 0].max()) / 2
-    ys = []
-    for p, q in zip(hull, np.roll(hull, -1, axis=0)):
-        lo, hi = sorted((p[0], q[0]))
-        if lo <= xc <= hi:
-            ys.append(p[1] if hi == lo else p[1] + (q[1] - p[1]) * (xc - p[0]) / (q[0] - p[0]))
-    return np.array([xc, max(ys)], np.float32)
+    xc, _, yb = hull_xc_top_bottom(mask_polys_img)
+    return np.array([xc, yb], np.float32)
+
+
+def roof_frac_map(mask_polys_img: list, H: np.ndarray, P: np.ndarray, roof_h: float, frac: float,
+                  max_depth: float = float("inf"), lateral_frac: float = 0.5, cx: float | None = None) -> np.ndarray:
+    """판정 점 (맵, 2026-12-03): 볼록 껍질과 세로선 x_c의 아래 교점(바닥 근점, 높이 0)과
+    위 교점(먼 쪽 지붕 끝, 높이 roof_h)을 맵으로 옮겨 근점 + frac·(원점 - 근점).
+    고정 거리(0.9m)·근사 방향 대신 차마다 보이는 차체 깊이와 카메라 시선 방향을 쓴다.
+    깊이(|원점 - 근점|)는 max_depth로 자른다: 지붕이 roof_h보다 높은 차(박스 트럭)는 원점이 멀리 날아감.
+    """
+    from parking.box3d import plane_point
+    xc, yt, yb = hull_xc_top_bottom(mask_polys_img, lateral_frac, cx)
+    near = transform_points(np.float32([[xc, yb]]), H)[0]
+    far = plane_point(P, (xc, yt), roof_h)
+    d = far - near
+    n = np.linalg.norm(d)
+    if n > max_depth:
+        d *= max_depth / n
+    return (near + frac * d).astype(np.float32)
 
 
 def lowest_points_img(mask_polys_img: list) -> np.ndarray:
@@ -79,23 +108,26 @@ def contact_point_img(mask_polys_img: list | None, bbox_img, mode: str,
     return pt, is_truncated(bbox_img, image_size, edge_margin_px)
 
 
-def contact_map(pt_img: np.ndarray, H: np.ndarray, depth_offset_m: float) -> np.ndarray:
-    """접점(영상) -> 맵 좌표. depth_offset_m > 0이면 카메라 반대 방향으로 그만큼 민다.
+def contact_map(pt_img: np.ndarray, H: np.ndarray, depth_offset_m: float = 0.0,
+                cam_xy: np.ndarray | None = None) -> np.ndarray:
+    """영상 접점 -> 맵 좌표 ((2,) float32), 맵에서 카메라 반대쪽으로 depth_offset_m만큼 민다 (depth: offset).
 
     마스크 아래 경계는 차 바닥 영역의 "카메라 쪽 끝"이라 칸 앞 경계에 붙는다.
-    표준 차 폭의 절반(0.9m)만큼 밀면 차가 어느 방향으로 서 있든 바닥 영역 안쪽에 들어간다.
-    영상에서 위쪽 = 바닥에서 카메라 반대 방향이므로, 몇 px 위 점을 함께 투영해 방향을 구한다.
+    cam_xy(카메라 위치, H+K로 복원)가 있으면 방향 = 카메라 -> 접점 (진짜 시선), 없으면 영상 세로 5px 위 점으로 근사.
     """
-    a, d = _map_and_away(pt_img, H)
-    return a if depth_offset_m == 0 else (a + d * depth_offset_m).astype(np.float32)
+    a = transform_points(np.asarray(pt_img, np.float32).reshape(1, 2), H)[0]
+    return a if depth_offset_m == 0 else (a + away_dir_map(pt_img, H, cam_xy) * depth_offset_m).astype(np.float32)
 
 
-def away_dir_map(pt_img: np.ndarray, H: np.ndarray) -> np.ndarray:
-    """영상 점 위치에서 카메라 반대 방향 (맵 좌표, 단위 벡터)."""
-    return _map_and_away(pt_img, H)[1]
+def away_dir_map(pt_img: np.ndarray, H: np.ndarray, cam_xy: np.ndarray | None = None) -> np.ndarray:
+    """영상 점 위치에서 카메라 반대 방향 (맵 좌표, 단위 벡터).
 
-
-def _map_and_away(pt_img: np.ndarray, H: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    cam_xy가 있으면 카메라 발밑 -> 그 점 (진짜 시선 방향, 2026-12-03 기본). 없으면 근사: 같은 세로줄 5px 위 점을
+    함께 옮긴 방향 (영상 위 = 카메라에서 먼 쪽, 폰 기울기만큼 몇 도 어긋남).
+    """
     p = np.asarray(pt_img, np.float32).reshape(2)
+    if cam_xy is not None:
+        v = transform_points(p.reshape(1, 2), H)[0] - np.asarray(cam_xy)
+        return (v / np.linalg.norm(v)).astype(np.float32)
     a, b = transform_points(np.stack([p, p - [0, 5]]).astype(np.float32), H)
-    return a, (b - a) / np.linalg.norm(b - a)
+    return (b - a) / np.linalg.norm(b - a)

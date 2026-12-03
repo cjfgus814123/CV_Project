@@ -5,3 +5,4 @@ pyyaml==6.0.3
 ultralytics==8.4.215
 pytest==9.2.0
 lap==0.5.14             # ultralytics ByteTrack 의존성 (3차)
+transformers==5.20.2    # 나무·기둥 가림 마스크 (SegFormer ADE20K, occluder.png 만들 때만)

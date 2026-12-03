@@ -39,10 +39,16 @@ BOX3D_COLOR = (255, 128, 255)  # 연분홍 (BGR)
 CLS_NAMES = {2: "car", 5: "bus", 7: "truck"}  # COCO
 
 
+OCC_COLOR = (200, 0, 140)  # 고정 물체(나무·기둥) 마스크 테두리: 보라 (BGR)
+
+
 def draw_frame_view(frame_img: np.ndarray, dets: list[dict], slots_img: dict, states: dict[str, int],
-                    uncertain: set[str] = frozenset()) -> np.ndarray:
-    """왼쪽: 원본 + 칸 폴리곤(H^-1로 투영) + 검출 껍질·접점. dets에는 'contact_img', 'slot', 'truncated'가 있어야 함."""
+                    uncertain: set[str] = frozenset(), occ_contours: list | None = None) -> np.ndarray:
+    """왼쪽: 원본 + 칸 폴리곤(H^-1로 투영) + 고정 물체 테두리 + 검출 껍질·라벨 + 판정 점(채운 원).
+    dets에는 'contact_img', 'slot', 'truncated'가 있어야 함. 'decision_img'(판정 점을 H^-1로 바닥에 되돌린 점)가 있으면 그린다."""
     out = _fill(frame_img, slots_img, states, uncertain, 0.3, 2, 0.5)
+    if occ_contours:
+        cv2.polylines(out, occ_contours, True, OCC_COLOR, 2, cv2.LINE_AA)
     for d in dets:
         if d["mask_polys_img"]:
             hull = cv2.convexHull(np.concatenate([np.int32(p) for p in d["mask_polys_img"]]))
@@ -59,11 +65,12 @@ def draw_frame_view(frame_img: np.ndarray, dets: list[dict], slots_img: dict, st
         col = (0, 255, 255) if d["slot"] else (255, 0, 255)  # 칸에 배정 안 된 접점(통로 등)은 자홍
         if d.get("illegal"):
             col = ILLEGAL_COLOR
-        cv2.circle(out, tuple(np.int32(d["contact_img"])), 6, col, -1)
+        dp = tuple(np.int32(d.get("decision_img", d["contact_img"])))  # 판정 점 (없으면 바닥 접점)
+        cv2.circle(out, dp, 6, col, -1)
         if d["truncated"]:
-            cv2.circle(out, tuple(np.int32(d["contact_img"])), 10, col, 1)
+            cv2.circle(out, dp, 10, col, 1)
         if d.get("track_id") is not None:  # 3차: ByteTrack ID
-            x, y = np.int32(d["contact_img"])
+            x, y = dp
             cv2.putText(out, str(d["track_id"]), (x + 8, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
             cv2.putText(out, str(d["track_id"]), (x + 8, y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.7, col, 2, cv2.LINE_AA)
     return out
@@ -88,6 +95,23 @@ def draw_map_view(bev_img: np.ndarray, slots_bev: dict, states: dict[str, int], 
             cv2.putText(out, str(track_ids[i]), (int(p[0]) + 6, int(p[1]) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
                         ILLEGAL_COLOR if bad else (255, 255, 255), 1, cv2.LINE_AA)
     return out
+
+
+LEGEND = [("decision point", "dot"), ("mask hull", (255, 220, 0)), ("tree/pole mask", OCC_COLOR)]
+
+
+def draw_legend(img: np.ndarray) -> np.ndarray:
+    """왼쪽 그림 왼쪽 아래 범례 (영문: OpenCV 글꼴)."""
+    x, y = 10, img.shape[0] - 12 - 26 * (len(LEGEND) - 1)
+    cv2.rectangle(img, (x - 6, y - 20), (x + 230, img.shape[0] - 4), (0, 0, 0), -1)
+    for name, mark in LEGEND:
+        if mark == "dot":
+            cv2.circle(img, (x + 10, y - 6), 7, (0, 255, 255), -1)
+        else:
+            cv2.line(img, (x, y - 6), (x + 22, y - 6), mark, 2, cv2.LINE_AA)
+        cv2.putText(img, name, (x + 32, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        y += 26
+    return img
 
 
 def split_view(left: np.ndarray, right: np.ndarray, header: str, height: int = 720) -> np.ndarray:

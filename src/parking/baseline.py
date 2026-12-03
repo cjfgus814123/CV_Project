@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 
-BASELINE = {"contact": {"mode": "bbox_center", "depth_offset_m": 0.0},
+BASELINE = {"contact": {"mode": "bbox_center", "depth": "offset", "depth_offset_m": 0.0},
             "occupancy": {"boundary_tol_m": 0.0, "smooth_sec": 0}, "footprint": {"enabled": False}}
 
 

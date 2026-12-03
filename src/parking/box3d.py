@@ -32,6 +32,18 @@ def camera_matrix(H: np.ndarray, K: np.ndarray) -> np.ndarray:
     return P
 
 
+def camera_xy(P: np.ndarray) -> np.ndarray:
+    """투영 행렬 P의 카메라 위치 (맵 x, y). 바닥 위 시선 방향 = 접점 - 이 점."""
+    return (-np.linalg.inv(P[:, :3]) @ P[:, 3])[:2]
+
+
+def plane_point(P: np.ndarray, uv, z: float) -> np.ndarray:
+    """영상 픽셀 uv를 지나는 시선이 높이 z 평면과 만나는 맵 (x, y). z=0이면 H와 같다."""
+    M = np.column_stack([P[:, 0], P[:, 1], P[:, 2] * z + P[:, 3]])
+    q = np.linalg.solve(M, [float(uv[0]), float(uv[1]), 1.0])
+    return q[:2] / q[2]
+
+
 def box_corners(xy: np.ndarray, theta: np.ndarray, size: tuple[float, float, float]) -> np.ndarray:
     """후보 N개의 박스 꼭짓점 (N, 8, 3). xy (N,2), theta (N,) = 길이 방향 각도 (rad), size = (폭, 길이, 높이)."""
     w, l, h = size

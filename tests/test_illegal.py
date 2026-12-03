@@ -57,3 +57,17 @@ def test_score_events():
     s = score_events(gt, pred)
     assert s["tp"] == 1 and s["false_alarms"] == 1 and s["pass_false_alarms"] == 1
     assert s["precision"] == 0.5 and s["recall"] == 1.0 and s["delay_mean_sec"] == 58.0
+
+
+def test_zone_given_by_caller_and_high_fps():
+    # 30fps에서도 속도가 계산돼야 함 (예전엔 기록을 개수로 잘라 5초 창이 안 찼음). 구역은 호출 쪽이 정함
+    det = StopDetector(AISLE, v_stop=0.3, t_stop=60, window_sec=5)
+    for k in range(30 * 100):
+        t = k / 30
+        det.update(t, [(1, np.array([6.0, 2.0]), "AISLE1")])  # 점은 통로 밖이지만 호출 쪽이 통로라고 함
+    ev = det.finish()
+    assert len(ev) == 1 and ev[0]["zone_id"] == "AISLE1" and 60 <= ev[0]["detect_sec"] <= 62
+    det = StopDetector(AISLE, v_stop=0.3, t_stop=60, window_sec=5)
+    for k in range(30 * 100):
+        det.update(k / 30, [(1, np.array([6.0, 8.0]), None)])  # 점은 통로 안이지만 호출 쪽이 아니라고 함
+    assert det.finish() == []

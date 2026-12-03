@@ -19,20 +19,21 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import shapely
 from shapely.geometry import Point, Polygon
 
 from parking.autoh import lot_polygon
-from parking.contact import away_dir_map, contact_map, contact_point_img, lowest_mean_map
+from parking.contact import away_dir_map, contact_map, contact_point_img, lowest_mean_map, lowest_points_img, roof_frac_map
 from parking.detect import cache_name, dedup, load_cache, run_detection
-from parking.box3d import bottom_polygon, box_corners, camera_matrix, fit_box, project
+from parking.box3d import bottom_polygon, box_corners, camera_matrix, camera_xy, fit_box, project
 from parking.slot_volume import visible_regions, volume_states
-from parking.footprint import footprint_from_det, footprint_states, slot_axes, slot_overlaps
+from parking.footprint import bottom_chain_img, footprint_from_det, footprint_states, slot_axes, slot_overlaps
 from parking.homography import image_rect, map_polyline_to_img, map_to_bev_matrix, transform_points, visible_region_map
 from parking.illegal import StopDetector
 from parking.io import load_cam, load_clip_meta, load_config, load_map
 from parking.occupancy import (ENCROACH, OCCUPIED, UNKNOWN, FREE, apply_visibility, nearest_slot, slot_visibility,
                                slots_from_map, temporal_smooth)
-from parking.render import draw_frame_view, draw_map_view, split_view
+from parking.render import draw_frame_view, draw_legend, draw_map_view, split_view
 from parking.track import Tracker
 
 
@@ -49,14 +50,38 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
     """
     c, o, fcfg = cfg["contact"], cfg["occupancy"], cfg["footprint"]
     q = cfg.get("quality", {"enabled": False})
-    out, states, overlaps, overlaps_b, poor, sids = [], dict.fromkeys(slots, FREE), [], [], set(), []
+    out, states, overlaps, overlaps_b, poor, sids, nears = [], dict.fromkeys(slots, FREE), [], [], set(), [], []
+    cxy = camera_xy(P) if P is not None else None  # 진짜 시선 방향용 카메라 위치 (없으면 근사 방향)
+    roof = c.get("depth", "offset") == "roof_frac" and P is not None
     for d in dedup(dets, cfg["model"]["dedup_ios"]):
         pt_img, trunc = contact_point_img(d["mask_polys_img"], d["bbox_img"], c["mode"], image_size, c["edge_margin_px"])
         if c["mode"] == "mask_lowest_mean" and d["mask_polys_img"]:  # Laptiev 외 (2026)
             pt_map, pts_map = lowest_mean_map(d["mask_polys_img"], H)
-            pt_map = (pt_map + away_dir_map(pt_img, H) * c["depth_offset_m"]).astype(np.float32)
+            pt_map = (pt_map + away_dir_map(pt_img, H, cxy) * c["depth_offset_m"]).astype(np.float32)
+        elif roof and c["mode"] == "mask_bottom_center" and d["mask_polys_img"]:  # 근점~지붕 원점의 depth_frac 지점
+            pt_map, pts_map = roof_frac_map(d["mask_polys_img"], H, P, {int(k): v for k, v in (c.get("class_roof_height_m") or {}).items()}.get(d["cls"], c["roof_height_m"]), c["depth_frac"], c["max_depth_m"],
+                                         c.get("lateral_frac", 0.5), image_size[0] / 2), None
+            pa = c.get("push_axis", "sight")  # 2026-12-03 시험: 시선 방향 밀기의 폭(u) 성분이 옆 칸으로 넘기는 문제
+            if pa != "sight":
+                near = transform_points(np.float32([pt_img]), H)[0]
+                orient = slots[nearest_slot(pt_map, slots, float("inf"))]
+                u, v = slot_axes(orient)
+                if pa == "length":  # 칸 길이(v) 방향 성분만 밀기, 폭 위치는 근점 그대로
+                    pt_map = (near + float((pt_map - near) @ v) * v).astype(np.float32)
+                elif pa in ("corner", "corner_guard"):  # 출발점 = 아래 사슬 중 카메라에 가장 가까운 점, 밀기는 같은 벡터
+                    chain = transform_points(bottom_chain_img(d["mask_polys_img"]).astype(np.float32), H).astype(float)
+                    a = pt_map - near
+                    a = a / max(float(np.linalg.norm(a)), 1e-9)
+                    start = chain[np.argmin(chain @ a)]
+                    if pa == "corner_guard" and abs(float(a @ u)) < 0.25:  # 정면 시점: 폭 위치는 가로 중앙 유지 (흰 박스와 같은 규칙)
+                        start = near + float((start - near) @ v) * v
+                    pt_map = (start + (pt_map - near)).astype(np.float32)
+                elif pa == "box_u":  # 폭 위치 = 흰 박스 중심 (안 가려진 카메라 쪽 모서리 기준), 길이 위치 = 판정 점
+                    cb = np.asarray(footprint_from_det(d["mask_polys_img"], H, away_dir_map(pt_img, H, cxy), orient,
+                                                       cfg["geometry"]["car_size_m"]).centroid.coords[0])
+                    pt_map = (pt_map + float((cb - pt_map) @ u) * u).astype(np.float32)
         else:
-            pt_map, pts_map = contact_map(pt_img, H, c["depth_offset_m"]), None
+            pt_map, pts_map = contact_map(pt_img, H, c["depth_offset_m"], cxy), None
         if area is not None and not area.contains(Point(*np.asarray(pt_map, float).ravel()[:2])):
             continue
         sid = nearest_slot(pt_map, slots, o["boundary_tol_m"])
@@ -67,8 +92,10 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
                 poor.add(sid)
         if fcfg["enabled"] and d["mask_polys_img"]:
             orient = slots[nearest_slot(pt_map, slots, float("inf"))]  # 차 방향 = 가장 가까운 칸 방향
-            fp = footprint_from_det(d["mask_polys_img"], H, away_dir_map(pt_img, H), orient, cfg["geometry"]["car_size_m"],
-                                    None if sid else (fcfg["crosswise_min_m"], fcfg["crosswise_ratio"]))
+            fp = footprint_from_det(d["mask_polys_img"], H, away_dir_map(pt_img, H, cxy), orient, cfg["geometry"]["car_size_m"],
+                                    None if sid else (fcfg["crosswise_min_m"], fcfg["crosswise_ratio"]),
+                                    (P, c["roof_height_m"], c["max_depth_m"], fcfg["anchor"])
+                                    if fcfg.get("anchor", "bottom") != "bottom" and P is not None else None)
             fp_rect = fp
             if fcfg.get("method", "rect") in ("box3d", "rect_and_box3d"):  # 사각형 중심에서 시작해 3D 박스를 맞춘다
                 b = cfg["box3d"]
@@ -85,9 +112,22 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
             if fcfg.get("method") == "rect_and_box3d":  # 점유 = 사각형, 침범 = 사각형·3D 박스 둘 다
                 overlaps_b.append(slot_overlaps(fp, slots))
                 fp = fp_rect
-            det["footprint_map"] = np.float32(fp.exterior.coords[:4])
-            overlaps.append(slot_overlaps(fp, slots))
+            det["footprint_map"] = np.float32(fp.exterior.coords[:-1])
+            if fcfg.get("method") == "lowest":  # 칸 겹침 = 마스크 하단 라인(열마다 가장 아래 픽셀) 중 칸 안 비율 (2026-12-03 시험)
+                lp = transform_points(lowest_points_img(d["mask_polys_img"]), H).astype(float)
+                overlaps.append({k: r for k, pg in slots.items()
+                                 if (r := float(shapely.contains_xy(pg, lp[:, 0], lp[:, 1]).mean())) > 0})
+            else:
+                overlaps.append(slot_overlaps(fp, slots))
             sids.append(sid)
+            ns = fcfg.get("near_slot")
+            if ns == "end_point":  # 흰 박스 대신 점 하나: 아래 경계 카메라 쪽 끝 + 차 폭 절반 (폭 방향만, 깊이는 판정 점) (2026-12-03 시험)
+                u = slot_axes(orient)[0]
+                p2 = pt_map + float((np.asarray(fp_rect.centroid.coords[0]) - pt_map) @ u) * u
+                nears.append(nearest_slot(np.float32(p2), slots, o["boundary_tol_m"]))
+            else:
+                nears.append(nearest_slot(transform_points(np.float32([pt_img]), H)[0], slots, o["boundary_tol_m"])
+                             if ns else None)  # 마스크 최하단(밀지 않은 바닥 접점)의 칸
         elif sid is not None:
             overlaps.append({sid: 1.0})
         out.append(det)
@@ -106,6 +146,11 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
             for s in sids:
                 if s is not None and st[s] == FREE:
                     st[s] = OCCUPIED
+            for s, n in zip(sids, nears):  # footprint.near_slot: 바닥 접점 칸도 점유 (판정 점 칸과 같은 줄 맞닿은 칸만)
+                if s is not None and n is not None and adjacent(n, s, slots) and st[n] == FREE:
+                    st[n] = OCCUPIED
+        if not fcfg.get("report_encroach", True):  # 침범(2)은 출력하지 않고 점유(1)로 (2026-12-03 사용자 결정)
+            st = {k: OCCUPIED if v == ENCROACH else v for k, v in st.items()}
         return out, st
     for ov in overlaps:
         states.update(dict.fromkeys(ov, OCCUPIED))
@@ -113,9 +158,58 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
     return out, states
 
 
+def bottom_on_occluder(mask_polys_img: list, occ_mask: np.ndarray, px: int) -> float:
+    """마스크 아래 경계(볼록 껍질 아래 사슬)를 따라 찍은 점 중 고정 물체 마스크에서 px 안에 있는 비율.
+    높으면 아래 경계가 바닥이 아니라 나무 등에 가려 잘린 선 (지붕 조각)."""
+    ch = bottom_chain_img(mask_polys_img)
+    pts = np.vstack([np.linspace(a, b, max(2, int(np.hypot(*(b - a)) // 2))) for a, b in zip(ch[:-1], ch[1:])]) if len(ch) > 1 else ch
+    near = cv2.dilate(occ_mask, np.ones((2 * px + 1, 2 * px + 1), np.uint8)) > 0
+    x = np.clip(pts[:, 0].astype(int), 0, occ_mask.shape[1] - 1); y = np.clip(pts[:, 1].astype(int), 0, occ_mask.shape[0] - 1)
+    return float(near[y, x].mean())
+
+
+def illegal_zone(d: dict, zones: dict[str, Polygon], slots: dict, P: np.ndarray | None, cfg: dict,
+                 occ_mask: np.ndarray | None = None) -> str | None:
+    """불법주차 판정용 구역 (2026-12-03). 차 바닥 사각형이 구역과 zone_overlap 이상 겹치고,
+    표준 3D 상자가 마스크와 full_car_iou 이상 맞을 때(= 차 일부 조각이 아니라 차 전체가 보임)만 그 구역.
+    사각형이 없으면 (footprint.enabled: false) 예전처럼 접점이 든 구역.
+    """
+    ic = cfg["illegal"]
+    if "footprint_map" not in d or P is None:
+        pt = Point(*np.asarray(d["contact_map"], float).ravel()[:2])
+        return next((k for k, z in zones.items() if z.contains(pt)), None)
+    fp = Polygon(d["footprint_map"])
+    ov = {k: fp.intersection(z).area / fp.area for k, z in zones.items()}
+    k = max(ov, key=ov.get)
+    if ov[k] < ic["zone_overlap"]:
+        return None
+    if ic.get("full_car_check", "box3d") == "occluder":  # 2026-12-04 시험: 3D 상자 대신 아래 경계가 나무 등에 닿았는지
+        return k if occ_mask is None or bottom_on_occluder(d["mask_polys_img"], occ_mask, ic["occluder_px"]) < ic["occluder_frac"] else None
+    b = cfg["box3d"]
+    v = slot_axes(slots[nearest_slot(d["contact_map"], slots, float("inf"))])[1]
+    _, _, d["car_iou"] = fit_box(d["mask_polys_img"], P, np.asarray(fp.centroid.coords[0]), float(np.arctan2(v[1], v[0])),
+                                 tuple(b["size_m"]), [x for x in b["angles_deg"] if d["slot"] is None or abs(x) <= 45],
+                                 b["rotate_gain"])
+    return k if d["car_iou"] >= ic["full_car_iou"] else None
+
+
 def adjacent(a: str, b: str, slots: dict) -> bool:
     """같은 줄(칸 id 첫 글자)에서 맞닿은 칸. ponytail: id 첫 글자 = 줄 가정 (lotA), 다른 lot은 map의 row로 바꿀 것."""
     return a[0] == b[0] and slots[a].distance(slots[b]) < 0.05
+
+
+def slot_occlusion(slots: dict, H, occ_mask: np.ndarray) -> dict[str, float]:
+    """칸 바닥(영상)이 고정 물체 마스크(나무·기둥 등, 분할 모델로 만든 occluder.png)에 덮인 비율.
+    바닥 픽셀에 보이는 물체는 반드시 카메라와 바닥 사이에 있으므로 뒤쪽 배경 나무는 세지 않는다."""
+    Hi = np.linalg.inv(np.asarray(H, float))
+    out = {}
+    for k, pg in slots.items():
+        poly = transform_points(np.float32(pg.exterior.coords[:-1]), Hi).astype(np.int32)
+        m = np.zeros_like(occ_mask)
+        cv2.fillPoly(m, [poly], 255)
+        n = int((m > 0).sum())
+        out[k] = float(((m > 0) & (occ_mask > 0)).sum() / n) if n else 0.0
+    return out
 
 
 def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir: Path | None = None,
@@ -129,8 +223,9 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     if not cache.exists():
         run_detection(clip / "video.mp4", cfg, cache, meta.get("valid_sec"))
     recs = load_cache(cache)
-    # 캐시 검출 중 model.conf 미만은 버림 (캐시가 만들어진 기준보다 높일 때만 효과, PR 곡선용)
-    recs = [{**r, "dets": [d for d in r["dets"] if d["conf"] >= cfg["model"]["conf"]]} for r in recs]
+    # 캐시 검출 중 기준 미만은 버림: 클래스별 model.class_conf가 있으면 그것, 없으면 model.conf (캐시 기준보다 높일 때만 효과)
+    cc = {int(k): v for k, v in (cfg["model"].get("class_conf") or {}).items()}
+    recs = [{**r, "dets": [d for d in r["dets"] if d["conf"] >= cc.get(d["cls"], cfg["model"]["conf"])]} for r in recs]
     cam, m = load_cam(data / "cams" / meta["cam"]), load_map(data / "lots" / meta["lot"])
     H, image_size = cam["H"], tuple(cam["image_size"])
     slots = slots_from_map(m)
@@ -138,7 +233,7 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     area = lot_polygon(m, la["buffer_m"]) if la["enabled"] else None
     P = regions = None
     sv = cfg.get("slot_volume", {"enabled": False})
-    if cfg["footprint"].get("method", "rect") in ("box3d", "rect_and_box3d") or sv["enabled"]:
+    if Path(cfg["box3d"]["intrinsics"]).exists():  # 카메라 P = H + 렌즈 K: 시선 방향, 판정 점(지붕 원점), 3D 상자
         K = np.array(json.load(open(cfg["box3d"]["intrinsics"]))["K"])
         P = camera_matrix(H, K)
     if sv["enabled"]:
@@ -150,7 +245,14 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     region = np.float64(cam["ground_roi_img"]) if cam.get("ground_roi_img") else image_rect(image_size)
     xs = np.array([p for s in m["slots"] for p in s["polygon"]])
     vis = slot_visibility(slots, visible_region_map(H, region, (*(xs.min(0) - 50), *(xs.max(0) + 50))))
-    uncertain = {k for k, v in vis.items() if o["vis_unknown"] <= v < o["vis_judge"]}
+    oc = cfg.get("occlusion", {"enabled": False})
+    occ_ratio, occ_mask = {}, None
+    if (data / "cams" / meta["cam"] / oc.get("mask", "occluder.png")).exists():
+        occ_mask = cv2.imread(str(data / "cams" / meta["cam"] / oc.get("mask", "occluder.png")), cv2.IMREAD_GRAYSCALE)
+    if oc["enabled"] and occ_mask is not None:
+        occ_ratio = slot_occlusion(slots, H, occ_mask)
+    hidden = {k for k, r in occ_ratio.items() if r >= oc.get("tau", 1.0)}
+    uncertain = {k for k, v in vis.items() if o["vis_unknown"] <= v < o["vis_judge"]} | hidden
     n_unknown = sum(v < o["vis_unknown"] for v in vis.values())
     if verbose:
         print(f"칸 {len(slots)}개: 판정 {len(slots) - n_unknown - len(uncertain)}, 불확실 {len(uncertain)}, "
@@ -165,6 +267,9 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     if video:
         bev = cv2.imread(str(data / "lots" / meta["lot"] / m["bev_image"]))
         M = map_to_bev_matrix(m["bev_px_per_m"], m["bev_origin_m"])
+        Hinv = np.linalg.inv(np.asarray(H, float))
+        occ_contours = [cv2.approxPolyDP(c, 2, True) for c in cv2.findContours(occ_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+                        if cv2.contourArea(c) > 500] if occ_mask is not None else []
         ref = (image_size[0] / 2, image_size[1] - 1)
         slots_img = {s["id"]: map_polyline_to_img(s["polygon"], H, ref, closed=True) for s in m["slots"]}
         slots_bev = {s["id"]: [transform_points(np.float32(s["polygon"]), M)] for s in m["slots"]}
@@ -182,11 +287,12 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
         for n, rec in enumerate(recs):
             dets, raw = process_frame(rec["dets"], H, slots, cfg, image_size, P, regions, area)
             raw = apply_visibility(raw, vis, o["vis_unknown"])
+            raw = {k: UNKNOWN if k in hidden and v == FREE else v for k, v in raw.items()}  # 고정 물체에 가린 칸: 차가 안 보여도 빈칸이라 하지 않음
             if tracker:  # 3차: 추적 + 구역 안 정지 시간
                 for d, tid in zip(dets, tracker.update(dets)):
                     d["track_id"] = tid
-                now = stops.update(rec["time_sec"], [(d["track_id"], d["contact_map"]) for d in dets
-                                                     if d["track_id"] is not None])
+                now = stops.update(rec["time_sec"], [(d["track_id"], d["contact_map"], illegal_zone(d, zones, slots, P, cfg, occ_mask))
+                                                     for d in dets if d["track_id"] is not None])
                 for d in dets:
                     d["illegal"] = d["track_id"] in now
             history.append(raw)
@@ -205,6 +311,8 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
             contacts_bev = transform_points(np.float32([d["contact_map"] for d in dets]).reshape(-1, 2), M) if dets else []
             fps_bev = [transform_points(d["footprint_map"], M) for d in dets if "footprint_map" in d]
             boxes_bev = [transform_points(d["box3d_map"], M) for d in dets if "box3d_map" in d]
+            for d in dets:  # 판정 점(맵)을 H^-1로 영상 바닥에 되돌림
+                d["decision_img"] = transform_points(np.float32([np.asarray(d["contact_map"], float).ravel()[:2]]), Hinv)[0]
             right = draw_map_view(bev, slots_bev, states, contacts_bev, uncertain, fps_bev, zones_bev,
                                   [bool(d.get("illegal")) for d in dets], [d.get("track_id") for d in dets], boxes_bev)
             for i in range(rec["frame_idx"], last):
@@ -217,7 +325,7 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
                 header = (f"{clip.name}  t={i / src_fps:6.1f}s  free {n_free} / {len(judged)}  "
                           f"(unknown {len(slots) - len(judged)})  cars {cars}"
                           + (f"  illegal {sum(d.get('illegal', False) for d in dets)}" if tracker else ""))
-                img = split_view(draw_frame_view(frame, dets, slots_img, states, uncertain), right, header,
+                img = split_view(draw_legend(draw_frame_view(frame, dets, slots_img, states, uncertain, occ_contours)), right, header,
                                  cfg["render"]["height"])
                 if writer is None:
                     writer = cv2.VideoWriter(str(out_dir / "split_view.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),

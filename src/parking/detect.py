@@ -48,7 +48,7 @@ def polys_to_mask(polys: list, image_size: tuple[int, int]) -> np.ndarray:
 def detect_frame(model, frame_img: np.ndarray, cfg: dict) -> list[dict]:
     """프레임 1장 검출 -> [{cls, conf, bbox_img, mask_polys_img}]"""
     m = cfg["model"]
-    r = model.predict(frame_img, imgsz=m["imgsz"], conf=m["conf"], classes=m["classes"],
+    r = model.predict(frame_img, imgsz=m["imgsz"], conf=m.get("detect_conf", m["conf"]), classes=m["classes"],
                       retina_masks=True, verbose=False)[0]  # retina: 마스크를 원본 해상도로
     masks = r.masks.data.cpu().numpy() > 0.5 if r.masks is not None else [None] * len(r.boxes)
     dets = []

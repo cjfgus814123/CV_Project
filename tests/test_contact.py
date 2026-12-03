@@ -88,3 +88,31 @@ def test_lowest_points_per_column():
     pts = lowest_points_img([[[0, 0], [10, 0], [10, 20], [0, 10]]])
     assert len(pts) == 11
     assert np.allclose(pts[:, 1], 10 + pts[:, 0], atol=1)
+
+
+def test_true_direction_and_roof_frac_point_inside_car():
+    """합성 카메라 (맵 (0,-8,11)에서 +y를 35도 내려다봄): 진짜 시선 방향 = 카메라 -> 접점,
+    지붕 원점 판정 점은 차 바닥 안 (옆면·정면 모두)."""
+    from shapely.geometry import Point
+    from parking.box3d import bottom_polygon, box_corners, camera_xy, plane_point, project
+    from parking.contact import away_dir_map, roof_frac_map
+    K = np.array([[936.0, 0, 960], [0, 936, 540], [0, 0, 1]])
+    a = np.radians(35)
+    R = np.array([[1, 0, 0], [0, -np.sin(a), -np.cos(a)], [0, np.cos(a), -np.sin(a)]])
+    P = K @ np.column_stack([R, -R @ np.array([0, -8, 11.0])])
+    H = np.linalg.inv(P[:, [0, 1, 3]])
+    assert np.allclose(camera_xy(P), [0, -8], atol=1e-6)
+    assert np.allclose(plane_point(P, project(P, np.array([[3.0, 12, 1.5]]))[0], 1.5), [3, 12], atol=1e-6)
+    uv = project(P, np.array([[4.0, 12.0, 0]]))[0]
+    d = away_dir_map(uv, H, camera_xy(P))
+    assert np.allclose(d, np.array([4, 20]) / np.hypot(4, 20), atol=1e-5)
+    for th in (np.radians(90), np.radians(0)):  # 정면(길이 = 시선) / 옆면이 카메라를 향한 차
+        xy = np.array([3.0, 14.0])
+        hull = project(P, box_corners(xy[None], np.array([th]), (1.8, 4.7, 1.5)))[0]
+        p = roof_frac_map([hull.tolist()], H, P, 1.5, 0.75)
+        assert bottom_polygon(xy, th, (1.8, 4.7, 1.5)).contains(Point(*p))
+    # 키 큰 차 (박스 트럭, 높이 3m): 1.5m 가정이면 원점이 멀리 날아감 -> 깊이 상한 4.7m로 차 바닥 안
+    xy, th, size = np.array([3.0, 14.0]), np.radians(90), (2.2, 6.5, 3.0)
+    hull = project(P, box_corners(xy[None], np.array([th]), size))[0]
+    assert not bottom_polygon(xy, th, size).contains(Point(*roof_frac_map([hull.tolist()], H, P, 1.5, 0.75)))
+    assert bottom_polygon(xy, th, size).contains(Point(*roof_frac_map([hull.tolist()], H, P, 1.5, 0.75, 4.7)))
