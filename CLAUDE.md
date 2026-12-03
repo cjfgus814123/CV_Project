@@ -410,6 +410,7 @@ E02,lotA_cam1_staged,pass_through,AISLE1,150.0,158.0
 - 남은 오류: cam4 A10 마스크 조각남 (오판 73), cam7 A10 지붕만 보이는 차 (오판 46), cam7 A06 나무 가림 (치명 약 20),
   나머지는 들고 나는 순간·깜빡임 (10초 이하, 계속되는 오류 없음).
 - 불법주차: GT 1건 탐지 (지연 55.4s), 오경보 0.
+- 칸 판정 PR (`eval/pr_curve.py`, 트럭 기준 0.1 고정): mAP 제안 0.993, 1차만 0.986, 논문 ② 0.694.
 
 **최종 test 결과 (2026-11-29, test 23 clip, 기본 설정, 정리 문서 `outputs/eval_final/결과정리.md`, cam4 D04 GT 수정 반영)**
 - **점유 (2026-12-02, `occupy_mode: contact_adjacent` 기본, `final_test_v3.txt`)**: 빈칸 P 0.938, 빈칸 R 0.994, 점유 R 0.961, Acc 0.974, MAE 1.05,
