@@ -46,8 +46,6 @@ contact:
   roof_height_m: 1.5        # 표준 차 높이 (box3d.size_m과 같은 값). tune 1.3/1.45/1.6 -> 1차만 치명 82/88/89 (둔감)
   class_roof_height_m: {7: 2.5}  # 클래스별 높이: truck 2.5m (2026-12-04, 1.5m면 화물 트럭 판정 점이 옆 칸으로. 2.5 = 3.0 같음. test를 보고 정함)
   depth_frac: 0.75          # tune 스윕 1/4~1.0 (1차만 치명 98/95/88/82/82/82/77, 1.0에서 오판 증가) -> 평평한 구간 2/3~0.85의 가운데
-  push_axis: sight          # 판정 점 미는 방향: sight = 카메라 시선 | length = 칸 길이(v) 성분만 | box_u = 폭 위치는 흰 박스 중심 (2026-12-03 시험)
-  lateral_frac: 0.5         # 판정 점 세로선의 가로 위치: 0.5 = 마스크 가로 중앙. 그 외 = 영상 가운데 쪽 끝 + 비율·(바깥 끝 - 안쪽 끝) (2026-12-03 시험)
   max_depth_m: 4.7         # roof_frac 깊이 상한 = 표준 차 길이 (footprint.car_size_m). test에서 D01 박스 트럭(깊이 13.3m) 보고 추가
   depth_offset_m: 0.9       # 접점을 맵에서 카메라 반대쪽으로 미는 거리 (차 폭 절반). 0 = 원래 설계, 2026-11-22 tune clip 비교로 채택
 
@@ -66,18 +64,15 @@ quality:                    # (비교용) Laptiev 외 2026 식 (21): 배정 칸 
   r_min: 0.5                # 논문에 값 없음. 2026-11-26 tune: 0.5~0.9 모두 침범 오경보 89~199장, 오경보가 가장 적은 0.5
 
 footprint:                  # 2차
-  method: rect              # 2026-12-03부터 rect (침범을 출력하지 않아 box3d는 결과에 영향 없음). rect_and_box3d (2026-11-26~12-02 기본: 점유 = rect, 침범 = rect와 box3d 둘 다 침범인 칸만) | rect (보이는 바닥 경계 + 칸 방향 사각형, 비교용) | box3d (3D 박스 맞추기, 비교용)
+  method: rect              # rect = 보이는 바닥 경계 + 칸 방향 표준 차 사각형 | box3d (비교용: 3D 박스 맞추기 밑면)
   report_encroach: false    # 침범(2)을 출력할지. 2026-12-03 사용자 결정: 한계(test 침범 P 0.13 / R 0.08)로 최종 출력에서 제외 -> 점유(1)로 합침. 비교용 true
-  anchor: bottom            # 흰 박스 기준: bottom = 보이는 바닥 경계의 카메라 쪽 끝에서 폄 | roof = 위쪽 사슬(지붕)을 contact.roof_height_m 평면으로 옮겨 먼 쪽 끝에서 카메라 쪽으로 폄 (2026-12-03 시험)
-  near_slot: false          # true = 마스크 최하단(밀지 않은 바닥 접점)이 든 칸도 점유 (판정 점 칸과 같은 줄 맞닿은 칸만, 2026-12-03 시험)
   enabled: true             # 2차 적용: 칸 판정을 차 바닥 영역 겹침으로 (false = 1차 접점 판정만, 비교용)
-  occupy_mode: contact_adjacent  # 2026-12-02 tune 동률(현재·A·B 치명 50 / 오판 5) -> test 보기 전 논리로 B 선택. box (사각형 겹침만) | contact (+ 접점 칸은 항상 점유) | contact_adjacent (contact + 사각형 추가 칸은 접점 칸 같은 줄 옆 칸만)
   tau_occupy: 0.2           # 차 바닥 면적 대비 이 이상 겹친 칸은 모두 점유 (선 밟은 차의 옆 칸 포함). 2026-11-25 tune(줄 끝 점 추가한 H)
   crosswise_min_m: 3.0      # 접점이 통로에 있는 차: 보이는 바닥 경계가 칸 폭 방향으로 이 이상이고
   crosswise_ratio: 1.5      #   칸 길이 방향의 이 배 이상이면 가로로 선 차로 보고 사각형을 눕힘
   tau_straddle: 0.25        # 두 번째로 겹친 칸이 이 이상이면 두 칸 모두 침범. 2026-11-25 tune (GT 수정 후): 장면 맞음 27 / 놓침 38 / 오경보 2
 
-box3d:                      # footprint.method: box3d 일 때. 차를 바닥 위 직육면체로 보고 투영이 마스크와 가장 잘 맞는 위치·방향을 찾음
+box3d:                      # footprint.method: box3d(비교용), 불법주차 차 전체 확인(illegal.full_car_iou), 판정 점(K)에 사용. 차를 바닥 위 직육면체로 보고 투영이 마스크와 가장 잘 맞는 위치·방향을 찾음
   intrinsics: data/calib/phone_0.5x/calib.json   # 내부 파라미터 K (H와 함께 카메라 자세 복원)
   size_m: [1.8, 4.7, 1.5]   # 폭, 길이, 높이
   angles_deg: [-30, -20, -10, 0, 10, 20, 30, 75, 90, 105]   # 칸 길이 방향 기준 후보 각도
@@ -102,9 +97,6 @@ illegal:                    # 3차
   t_stop_sec: 60            # 임시값: 구역 안 정지가 이만큼 이어지면 불법주차
   zone_overlap: 0.5         # 차 바닥 사각형(흰 박스)이 통로와 이 이상 겹쳐야 통로 위 차 (2026-12-03, '차 절반 이상이 통로'. 점 대신)
   full_car_iou: 0.55        # 표준 3D 상자와 마스크 IoU가 이 이상이어야 차 전체 (나무 가림 지붕 조각 제외, box3d.min_iou와 같은 값)
-  full_car_check: box3d     # 차 전체 확인: box3d = 3D 상자 IoU, occluder = 아래 경계가 고정 물체 마스크(occluder.png)에 닿은 비율 < occluder_frac (2026-12-04 시험)
-  occluder_px: 5            # 아래 경계 점이 고정 물체에서 이 픽셀 안이면 닿음
-  occluder_frac: 0.3        # 닿은 점 비율이 이 이상이면 바닥이 가려진 조각
   window_sec: 5             # 속도 계산 창 (접점 흔들림 0.1~0.3m를 평균으로 눌러줌)
 
 render:
@@ -114,5 +106,5 @@ render:
 
 occlusion:                  # 고정 물체(나무·기둥) 가림 (2026-12-03 시험, test 오류 원인 분석 뒤 떠올린 것)
   enabled: true
-  mask: occluder.png        # data/cams/<cam>/ 의 0/255 마스크 (SegFormer ADE20K tree·plant·pole·signboard 등, tools 없이 실험 스크립트로 생성)
+  mask: occluder.png        # data/cams/<cam>/ 의 0/255 마스크 (SegFormer ADE20K tree·plant·pole·signboard 등, tools/make_occluder.py로 생성)
   tau: 0.7                  # 칸 바닥이 이 비율 이상 덮이면: 차가 안 보일 때 빈칸 대신 판단불가(-1). 차가 보이면 그대로 점유

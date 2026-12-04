@@ -87,29 +87,3 @@ def test_adjacent_same_row_only():
     assert adjacent("B01", "B02", slots)
     assert not adjacent("B01", "B03", slots)
     assert not adjacent("B01", "C01", slots)
-
-
-def test_roof_anchor_survives_bottom_occlusion():
-    """아래쪽이 앞차에 가려진 차: 바닥 기준 사각형은 밀리고, 지붕 기준 사각형은 실제 차 바닥과 잘 겹친다."""
-    import cv2
-    from shapely.geometry import box as sbox
-    from parking.box3d import bottom_polygon, box_corners, camera_xy, project
-    from parking.contact import away_dir_map, hull_bottom_center
-    from parking.footprint import footprint_from_det
-    K = np.array([[936.0, 0, 960], [0, 936, 540], [0, 0, 1]])
-    a = np.radians(35)
-    R = np.array([[1, 0, 0], [0, -np.sin(a), -np.cos(a)], [0, np.cos(a), -np.sin(a)]])
-    P = K @ np.column_stack([R, -R @ np.array([-6.0, -8, 11.0])])  # 카메라가 왼쪽 앞: 차를 비스듬히 봄
-    H = np.linalg.inv(P[:, [0, 1, 3]])
-    xy, th = np.array([3.0, 14.0]), np.radians(90)
-    slot = Polygon([(1.75, 11.5), (4.25, 11.5), (4.25, 16.5), (1.75, 16.5)])
-    true = bottom_polygon(xy, th, (1.8, 4.7, 1.5))
-    hull = cv2.convexHull(project(P, box_corners(xy[None], np.array([th]), (1.8, 4.7, 1.5)))[0].astype(np.float32)).reshape(-1, 2)
-    x0, y0, x1, y1 = *hull.min(0), *hull.max(0)
-    seen = Polygon(hull).difference(sbox(x0 - 1, y1 - 0.5 * (y1 - y0), x0 + 0.9 * (x1 - x0), y1 + 1))  # 왼쪽 아래 가림
-    mask = [np.asarray(seen.exterior.coords[:-1]).tolist()]
-    away = away_dir_map(hull_bottom_center(mask), H, camera_xy(P))
-    fb = footprint_from_det(mask, H, away, slot, (1.8, 4.7))
-    fr = footprint_from_det(mask, H, away, slot, (1.8, 4.7), roof=(P, 1.5, 4.7, "roof"))
-    iou = lambda f: f.intersection(true).area / f.union(true).area
-    assert iou(fr) > 0.8 and iou(fr) > iou(fb) + 0.1

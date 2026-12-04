@@ -114,7 +114,7 @@ def judge_worker(a, in_q, out_q) -> None:
         if tracker:
             for d, tid in zip(dets, tracker.update(dets)):
                 d["track_id"] = tid
-            now = stops.update(t, [(d["track_id"], d["contact_map"], illegal_zone(d, zones, slots, P, cfg, c["occ_mask"]))
+            now = stops.update(t, [(d["track_id"], d["contact_map"], illegal_zone(d, zones, slots, P, cfg))
                                    for d in dets if d["track_id"] is not None])
             for d in dets:
                 d["illegal"] = d["track_id"] in now

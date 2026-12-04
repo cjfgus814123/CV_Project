@@ -5,6 +5,12 @@
 
 ---
 
+> **코드 정리 (2026-12-04)**: master에는 최종 방식과 비교 방식(1차만, 논문 ②, Laptiev, Masmoudi, box3d)만 남겼다.
+> 아래에 기록된 채택 안 된 실험 옵션(`push_axis`, `lateral_frac`, `footprint.anchor`, `near_slot`, `occupy_mode` box/contact,
+> `rect_and_box3d`, `footprint.method: lowest`, `illegal.full_car_check: occluder`, `tools/view_dets.py`)은 태그 `research-final`에만 있다.
+> 정리 전후 test·tune 칸 상태 CSV가 같음을 확인했다.
+> 정정: v7 이후 `stage1_contact`(1차만)는 0.9m 오프셋이 아니라 최종과 같은 판정 점(roof_frac)을 쓴다 (설정이 footprint만 끔). 이전 그림의 '지면 접점 + 0.9m' 이름은 틀림.
+
 ## 1. 프로젝트 한 줄 요약
 
 삼각대로 고정해 **미리 촬영한** 교내 주차장 영상에서 차량을 검출하고, 차가 바닥에 닿는 점(지면 접점)을
@@ -339,7 +345,7 @@ lotA_cam1_full,120,A01,1
 - state: 0 빈칸, 1 점유, 2 침범(2차), -1 판단불가
 - clip마다 5~10초 간격으로 50~100프레임 샘플링해 라벨링 (`tools/label_gt.py`).
 - Test용 clip은 시스템 예측을 보지 않은 상태로 라벨링한다.
-- **팀 라벨링 운영 (2026-11-26)**: 본인 + 팀원 1명 (둘 다 Ubuntu). 팀원용 절차는 `team_guide.md`.
+- **팀 라벨링 운영 (2026-11-26)**: 본인 + 팀원 1명 (둘 다 Ubuntu). 팀원용 절차는 `docs/guide_labeling.md`.
   - 영상·GT는 Google Drive (`CV_GT/1_꾸러미` zip -> `2_완료/<clip>__<이름>.csv`). **git push는 저장소 주인만**, GT는 git에 넣지 않음.
   - 꾸러미 = `data/clips/<clip>/{meta.json, gt_frames/}` + `data/cams/<cam>/H.json` + `data/lots/<lot>/map.json` (GPU·원본 영상 불필요).
   - 라벨링은 팀원 1명이 전부 (2026-11-26). **2026-11-27 변경: 관리자도 라벨링 -> 사람 간 일치도 측정.**
@@ -437,7 +443,8 @@ E02,lotA_cam1_staged,pass_through,AISLE1,150.0,158.0
 ```
 CV_Project/                   # 저장소 루트
   CLAUDE.md
-  README.md                   # 설치, 실행 방법, 결과 예시
+  README.md                   # 설치, 실행 방법, 결과 예시 (그림: docs/images/)
+  docs/                       # guide_live.md (실시간), guide_new_video.md (새 영상), guide_labeling.md (라벨링), images/
   requirements.txt            # 버전 고정
   pyproject.toml              # src 레이아웃 패키지(pip install -e .), pytest 설정
   configs/default.yaml        # 모델, imgsz, conf, 클래스, 샘플링 fps, 칸·차 표준 크기, 임계값
@@ -464,12 +471,11 @@ CV_Project/                   # 저장소 루트
     sample_frames.py          # GT용 프레임 샘플링
     label_gt.py               # 칸 클릭으로 0→1→2→-1 순환, CSV 저장
     make_occluder.py          # SegFormer(ADE20K)로 cam 기준 프레임의 나무·기둥 마스크 → occluder.png
-    live.py                   # 실시간 Split-View (폰 IP Webcam USB 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로. 절차는 live_guide.md
+    live.py                   # 실시간 Split-View (폰 IP Webcam USB 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로. 절차는 docs/guide_live.md
   eval/
     evaluate.py               # 지표 계산, 혼동행렬, 조건·거리별 표
     compare.py                # 베이스라인 vs 제안, ablation 표
   tests/                      # pytest: homography, contact, occupancy, footprint
-  notebooks/                  # 실험용
 ```
 
 ## 10. 코딩 규칙

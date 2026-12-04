@@ -1,4 +1,4 @@
-"""GT 라벨링 꾸러미: 프레임 고르기 -> gt_frames/ -> zip (팀원용, team_guide.md).
+"""GT 라벨링 꾸러미: 프레임 고르기 -> gt_frames/ -> zip (팀원용, docs/guide_labeling.md).
 
     python tools/make_label_pack.py --clips data/clips/lotA_cam7_t* --every-sec 120
     python tools/make_label_pack.py --clips data/clips/lotA_cam4_a --every-sec 5

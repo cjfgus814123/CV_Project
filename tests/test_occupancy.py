@@ -56,15 +56,3 @@ def test_slot_occlusion_ratio():
     mask[:, :100] = 255  # 왼쪽 1m 폭
     r = slot_occlusion({"A": box(0, 0, 2, 2), "B": box(3, 0, 4, 2)}, H, mask)
     assert abs(r["A"] - 0.5) < 0.02 and r["B"] == 0.0
-
-
-def test_bottom_on_occluder():
-    """차 마스크 아래 경계가 나무 마스크에 붙어 있으면 1 (바닥이 가려진 조각), 멀면 0."""
-    import numpy as np
-    from parking.pipeline import bottom_on_occluder
-    poly = [[[100, 100], [300, 100], [300, 200], [100, 200]]]
-    occ = np.zeros((400, 400), np.uint8)
-    occ[203:260, 50:350] = 255
-    assert bottom_on_occluder(poly, occ, 5) == 1.0
-    occ[:] = 0; occ[350:, :] = 255
-    assert bottom_on_occluder(poly, occ, 5) == 0.0

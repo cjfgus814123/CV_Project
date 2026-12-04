@@ -13,16 +13,12 @@ from parking.homography import transform_points
 MODES = ("mask_bottom_center", "bbox_bottom_center", "bbox_center", "mask_lowest_mean")
 
 
-def hull_xc_top_bottom(mask_polys_img: list, frac: float = 0.5, cx: float | None = None) -> tuple[float, float, float]:
-    """마스크 볼록 껍질의 세로선 x와, 그 세로선이 껍질과 만나는 위·아래 y (영상 픽셀).
-    x = 가로 중앙. frac != 0.5면 영상 가운데(cx)에 가까운 끝 + frac·(먼 끝 - 가까운 끝) (2026-12-03 시험)."""
+def hull_xc_top_bottom(mask_polys_img: list) -> tuple[float, float, float]:
+    """마스크 볼록 껍질의 가로 중앙 세로선 x와, 그 세로선이 껍질과 만나는 위·아래 y (영상 픽셀)."""
     pts = np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in mask_polys_img])
     hull = cv2.convexHull(pts).reshape(-1, 2).astype(np.float64)
     lo_x, hi_x = hull[:, 0].min(), hull[:, 0].max()
     xc = (lo_x + hi_x) / 2
-    if frac != 0.5 and cx is not None:
-        inner, outer = (lo_x, hi_x) if abs(lo_x - cx) < abs(hi_x - cx) else (hi_x, lo_x)
-        xc = inner + frac * (outer - inner)
     ys = []
     for p, q in zip(hull, np.roll(hull, -1, axis=0)):
         lo, hi = sorted((p[0], q[0]))
@@ -42,14 +38,14 @@ def hull_bottom_center(mask_polys_img: list) -> np.ndarray:
 
 
 def roof_frac_map(mask_polys_img: list, H: np.ndarray, P: np.ndarray, roof_h: float, frac: float,
-                  max_depth: float = float("inf"), lateral_frac: float = 0.5, cx: float | None = None) -> np.ndarray:
+                  max_depth: float = float("inf")) -> np.ndarray:
     """판정 점 (맵, 2026-12-03): 볼록 껍질과 세로선 x_c의 아래 교점(바닥 근점, 높이 0)과
     위 교점(먼 쪽 지붕 끝, 높이 roof_h)을 맵으로 옮겨 근점 + frac·(원점 - 근점).
     고정 거리(0.9m)·근사 방향 대신 차마다 보이는 차체 깊이와 카메라 시선 방향을 쓴다.
     깊이(|원점 - 근점|)는 max_depth로 자른다: 지붕이 roof_h보다 높은 차(박스 트럭)는 원점이 멀리 날아감.
     """
     from parking.box3d import plane_point
-    xc, yt, yb = hull_xc_top_bottom(mask_polys_img, lateral_frac, cx)
+    xc, yt, yb = hull_xc_top_bottom(mask_polys_img)
     near = transform_points(np.float32([[xc, yb]]), H)[0]
     far = plane_point(P, (xc, yt), roof_h)
     d = far - near

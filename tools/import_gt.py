@@ -1,4 +1,4 @@
-"""Drive에서 받은 GT를 제자리에 넣고 검사 (team_guide.md 부록).
+"""Drive에서 받은 GT를 제자리에 넣고 검사 (docs/guide_labeling.md 부록).
 
     python tools/import_gt.py --from ~/Downloads/2_완료 --event-clips data/clips/lotA_cam7_t*
 

@@ -27,10 +27,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from compare import VARIANTS  # noqa: E402
 from evaluate import evaluate  # noqa: E402
 
-SHOW = {"proposed": "판정 점 + 가림·트럭 처리 (최종)", "stage1_contact": "지면 접점 + 0.9m (1차만)",
-        "baseline_paper2": "영상 박스 중심 (논문 ②)", "proposed_box": "차 바닥 사각형 겹침만"}
+SHOW = {"proposed": "판정 점 + 가림·트럭 처리 (최종)", "stage1_contact": "판정 점 칸만 (1차만)",
+        "baseline_paper2": "영상 박스 중심 (논문 ②)"}
 NOTE = ("최종: 판정 점(바닥 근점과 지붕 끝 사이 3/4) 칸 + 흰 사각형이 20% 이상 걸친 같은 줄 옆 칸, 나무에 70% 이상 가린 빈칸은 판단불가, 트럭 기준 0.1·높이 2.5m\n"
-        "지면 접점 + 0.9m: 바닥 접점을 0.9m 민 점 1개가 든 칸만 점유  |  영상 박스 중심: 검출 박스 중심이 영상 위 칸 안이면 점유  |  트럭 기준은 모든 점에서 0.1로 고정")
+        "판정 점 칸만: 같은 판정 점 1개가 든 칸만 점유 (흰 사각형·옆 칸 없음)  |  영상 박스 중심: 검출 박스 중심이 영상 위 칸 안이면 점유  |  트럭 기준은 모든 점에서 0.1로 고정")
 
 
 def _job(args):
@@ -54,9 +54,9 @@ def ap(rec: list[float], prec: list[float]) -> float:
     return float(np.sum(np.diff(np.r_[0.0, r]) * p))
 
 
-COLORS = {"proposed": "#257de0", "stage1_contact": "#f47230", "baseline_paper2": "#00b894", "proposed_box": "#f2a600"}  # 검증한 4색 (순서 고정)
+COLORS = {"proposed": "#257de0", "stage1_contact": "#f47230", "baseline_paper2": "#00b894"}  # 검증한 색 (순서 고정) (순서 고정)
 FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
-MARKERS = {"proposed": "o", "stage1_contact": "s", "baseline_paper2": "^", "proposed_box": "D"}
+MARKERS = {"proposed": "o", "stage1_contact": "s", "baseline_paper2": "^"}
 
 
 def plot(res: dict, path: Path) -> None:
