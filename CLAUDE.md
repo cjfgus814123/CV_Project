@@ -398,7 +398,7 @@ E02,lotA_cam1_staged,pass_through,AISLE1,150.0,158.0
   - 나무 가림 (`occlusion`, 2026-12-03~04): SegFormer ADE20K로 cam마다 고정 물체(나무·기둥·간판) 마스크 `occluder.png`.
     칸 바닥(H^-1로 영상에 되돌린 칸)이 tau 이상 덮였고 차가 안 보이면 빈칸 대신 판단불가(-1). tau 0.7 = 1 − vis_unknown(0.3) (기존 설계값).
     test 0.7 → 치명 163 / 오판 149 / 판단불가 예측 694, 0.5 → 157 / 149 / 2,024 (가린 칸을 너무 많이 버림) -> 0.7. test 오류 분석 뒤 떠올린 규칙 (보고 시 밝힘).
-    마스크 생성 스크립트는 아직 tools에 없음 (실험 스크립트).
+    마스크 생성: `python tools/make_occluder.py --cams <cam>...` (실험 스크립트와 픽셀 100% 같음 확인, cam4).
   - 트럭: 검출 캐시 `model.detect_conf` 0.1, 판정 `model.class_conf {7: 0.1}` (나머지 0.25), `contact.class_roof_height_m {7: 2.5}`.
     cam4 A05 화물 트럭(신뢰도 0.21)을 보고 정함 (test cam4로 고름, tune cam3는 변화 없음 50 / 5 -> 보고 시 밝힘).
     test cam4: conf 0.25 → 치명 71~81, conf 0.1 + h 1.5 → 79 (판정 점이 옆 칸으로), conf 0.1 + h 2.5 → 10 (h 3.0도 같음). 다른 클래스 기준 낮추기는 오판 증가.
@@ -463,6 +463,7 @@ CV_Project/                   # 저장소 루트
     build_map.py              # 탑뷰 위 칸 생성·클릭·검수 → map.json
     sample_frames.py          # GT용 프레임 샘플링
     label_gt.py               # 칸 클릭으로 0→1→2→-1 순환, CSV 저장
+    make_occluder.py          # SegFormer(ADE20K)로 cam 기준 프레임의 나무·기둥 마스크 → occluder.png
   eval/
     evaluate.py               # 지표 계산, 혼동행렬, 조건·거리별 표
     compare.py                # 베이스라인 vs 제안, ablation 표

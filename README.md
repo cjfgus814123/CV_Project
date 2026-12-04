@@ -82,6 +82,11 @@ python tools/setup_cam.py --clip data/clips/lotA_cam4_mid --auto --no-gui   # �
 - 이미 설정한 cam들의 기준 프레임과 바닥 특징점(SIFT)을 맞춰 대략 H를 구합니다. 일치점이 가장 많은 cam을 기준으로 씁니다.
 - 그 cam들이 찍어 둔 주차선 모서리를 새 영상에서 주변 패치 매칭으로 정밀하게 다시 찾아 대응점으로 넣습니다.
 - 화면에서 격자와 점을 확인하고, 틀린 점은 `u`로 지우거나 직접 추가한 뒤 `s`로 저장합니다.
+
+**나무·기둥 가림 마스크** (cam마다 1회, GPU 권장, `transformers` 필요):
+```bash
+python tools/make_occluder.py --cams lotA_cam4   # -> data/cams/lotA_cam4/occluder.png, occluder_check.jpg (눈으로 확인)
+```
 - 시점이 너무 달라 일치점이 50개 미만이면 실패로 알리고, 그때는 손으로 찍습니다.
 - 검증점도 자동으로 찾은 점이라 표시되는 오차가 실제보다 작습니다. `map_overlay.png`를 꼭 눈으로 확인하세요.
 - 시험 결과 (lotA 세 cam을 하나씩 H를 모른다고 보고 나머지 두 cam으로 자동 계산):
@@ -195,7 +200,7 @@ E02,lotA_cam4_staged,pass_through,AISLE1,150.0,158.0
   - 그래서 위 test 수치는 완전한 독립 검증이 아니며, 단계별 결과를 함께 적었습니다.
   - 처음 채점 뒤 cam4~7의 H를 다시 찍었습니다 (대응점이 줄 끝까지 없었음).
   - GT 2건을 관리자가 예측을 본 뒤 고쳤습니다: cam4 D04 75프레임, cam7_t01 D10 17프레임.
-  - 나무 마스크(`occluder.png`)는 SegFormer (ADE20K, `transformers`)로 cam마다 기준 프레임 1장에서 만들었고, 생성 스크립트는 아직 tools에 없습니다.
+  - 나무 마스크(`occluder.png`)는 SegFormer (ADE20K, `transformers`)로 cam마다 기준 프레임 1장에서 만듭니다: `python tools/make_occluder.py --cams lotA_cam4`.
 
 아래 4.1~4.5는 처음 세 clip (tune cam3, test cam1·cam2)으로 방법을 정할 때의 결과입니다.
 
