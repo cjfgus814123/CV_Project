@@ -86,6 +86,7 @@ python tools/setup_cam.py --clip data/clips/lotA_cam4_mid --auto --no-gui   # �
 **나무·기둥 가림 마스크** (cam마다 1회, GPU 권장, `transformers` 필요):
 ```bash
 python tools/make_occluder.py --cams lotA_cam4   # -> data/cams/lotA_cam4/occluder.png, occluder_check.jpg (눈으로 확인)
+실시간 시연 절차(폰 USB 연결, 새 위치 H, 줌 공유)는 [live_guide.md](live_guide.md).
 adb forward tcp:8081 tcp:8080   # 폰 USB 연결 (IP Webcam 서버 켠 뒤, 노트북 8080은 다른 프로그램이 써서 8081)
 python tools/live.py --cam lotA_cam1 --source http://127.0.0.1:8081/video   # 실시간. 영상 파일 경로를 주면 실제 속도로 재생, 원격 시연은 줌 화면 공유
 ```

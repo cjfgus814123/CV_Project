@@ -464,7 +464,7 @@ CV_Project/                   # 저장소 루트
     sample_frames.py          # GT용 프레임 샘플링
     label_gt.py               # 칸 클릭으로 0→1→2→-1 순환, CSV 저장
     make_occluder.py          # SegFormer(ADE20K)로 cam 기준 프레임의 나무·기둥 마스크 → occluder.png
-    live.py                   # 실시간 Split-View (폰 IP Webcam 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로
+    live.py                   # 실시간 Split-View (폰 IP Webcam USB 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로. 절차는 live_guide.md
   eval/
     evaluate.py               # 지표 계산, 혼동행렬, 조건·거리별 표
     compare.py                # 베이스라인 vs 제안, ablation 표
