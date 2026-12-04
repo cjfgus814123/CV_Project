@@ -86,6 +86,7 @@ python tools/setup_cam.py --clip data/clips/lotA_cam4_mid --auto --no-gui   # �
 **나무·기둥 가림 마스크** (cam마다 1회, GPU 권장, `transformers` 필요):
 ```bash
 python tools/make_occluder.py --cams lotA_cam4   # -> data/cams/lotA_cam4/occluder.png, occluder_check.jpg (눈으로 확인)
+python tools/live.py --cam lotA_cam1 --source http://폰IP:8080/video   # 실시간 (IP Webcam). 영상 파일 경로를 주면 실제 속도로 재생
 ```
 - 시점이 너무 달라 일치점이 50개 미만이면 실패로 알리고, 그때는 손으로 찍습니다.
 - 검증점도 자동으로 찾은 점이라 표시되는 오차가 실제보다 작습니다. `map_overlay.png`를 꼭 눈으로 확인하세요.
