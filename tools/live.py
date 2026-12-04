@@ -5,6 +5,7 @@
 
 받기 스레드(항상 최신 프레임 1장만 보관, 밀린 프레임은 버림) / 판정 프로세스(YOLO + 판정, GIL을 피하려고 별도 프로세스) /
 화면(매 프레임 직전 판정 결과를 덧그림).
+--serve 8090이면 다른 컴퓨터(같은 네트워크)에서 브라우저로 http://<노트북 IP>:8090 (설치 불필요, --no-window로 창 없이).
 시간 보정은 최근 occupancy.smooth_sec 초 다수결 (지난 프레임만 씀). 키: q 종료.
 전제: 삼각대 고정, 스트림 해상도 = H.json image_size, 렌즈 왜곡 없음 (undistort: false, 앱을 바꾸면 체커보드로 다시 확인).
 """
@@ -15,6 +16,7 @@ import json
 import multiprocessing as mp
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -57,6 +59,26 @@ class Grabber(threading.Thread):
             self.frame, self.t = f, time.time()
             if self.is_file:
                 time.sleep(max(0.0, t0 + n * self.dt - time.time()))
+
+
+class Mjpeg(BaseHTTPRequestHandler):
+    """다른 컴퓨터에서 브라우저로 보기: http://<이 노트북 IP>:<포트>. 최신 화면 JPEG을 초당 15장 계속 보냄."""
+    jpg = b""
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
+        self.end_headers()
+        try:
+            while True:
+                j = Mjpeg.jpg
+                self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(j) + j + b"\r\n")
+                time.sleep(1 / 15)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *args) -> None:
+        pass
 
 
 def setup(a) -> dict:
@@ -139,6 +161,8 @@ def main() -> None:
     ap.add_argument("--data", default="data")
     ap.add_argument("--fps", type=float, default=5, help="판정(검출) 횟수/초 상한. 2fps와 10fps 판정이 같았음 (tune)")
     ap.add_argument("--save", default=None, help="화면을 mp4로 저장할 경로 (선택)")
+    ap.add_argument("--serve", type=int, default=None, metavar="PORT", help="다른 컴퓨터 브라우저로 보기 (예: 8090)")
+    ap.add_argument("--no-window", action="store_true", help="이 노트북에는 창을 띄우지 않음 (--serve와 함께)")
     a = ap.parse_args()
 
     c = setup(a)
@@ -164,8 +188,14 @@ def main() -> None:
              cars=0, illegal=0, sec=0.0)
     t_start, busy, last_sent, writer = time.time(), False, 0.0, None
     win = "live (q: quit)"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    if not a.no_window:
+        cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    if a.serve:
+        threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", a.serve), Mjpeg).serve_forever, daemon=True).start()
+        print(f"다른 컴퓨터 브라우저: http://<이 노트북 IP>:{a.serve}  (IP: hostname -I)")
+    last_jpg = 0.0
     while grab.alive:
+        t_loop = time.time()
         if busy and not out_q.empty():
             r, busy = out_q.get(), False
         if not busy and time.time() - last_sent >= 1 / a.fps:  # 판정 프로세스가 놀면 최신 프레임을 보냄
@@ -177,13 +207,17 @@ def main() -> None:
                   + f"  [judge {r['sec'] * 1000:.0f} ms]")
         img = split_view(draw_legend(draw_frame_view(grab.frame, r["dets"], c["slots_img"], r["states"], c["uncertain"],
                                                      c["occ_contours"])), r["right"], header, c["cfg"]["render"]["height"])
-        cv2.imshow(win, img)
+        if a.serve and t_loop - last_jpg >= 1 / 15:
+            Mjpeg.jpg, last_jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes(), t_loop
+        if not a.no_window:
+            cv2.imshow(win, img)
         if a.save:
             if writer is None:
                 writer = cv2.VideoWriter(a.save, cv2.VideoWriter_fourcc(*"mp4v"), 30, img.shape[1::-1])
             writer.write(img)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+        if not a.no_window and cv2.waitKey(1) & 0xFF == ord("q"):
             break
+        time.sleep(max(0.0, t_loop + 1 / 30 - time.time()))  # 화면 30fps 상한
     grab.alive = False
     in_q.put(None) if not busy else None
     worker.terminate()

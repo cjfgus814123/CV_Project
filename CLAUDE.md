@@ -566,7 +566,7 @@ python tools/label_gt.py --clip data/clips/lotA_cam1_full
 python eval/evaluate.py --clips data/clips/lotA_* --split test
 python eval/evaluate.py --clips data/clips/lotA_* --events       # 3차 이벤트
 python eval/compare.py --clips data/clips/lotA_* --split test
-python tools/live.py --cam lotA_cam1 --source http://폰IP:8080/video  # 실시간 (파일 경로도 가능)
+python tools/live.py --cam lotA_cam1 --source http://127.0.0.1:8081/video --serve 8090  # 실시간 (USB: adb forward tcp:8081 tcp:8080), 다른 PC는 브라우저로 http://노트북IP:8090
 pytest -q
 ```
 
