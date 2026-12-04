@@ -86,10 +86,12 @@ python tools/setup_cam.py --clip data/clips/lotA_cam4_mid --auto --no-gui   # �
 **나무·기둥 가림 마스크** (cam마다 1회, GPU 권장, `transformers` 필요):
 ```bash
 python tools/make_occluder.py --cams lotA_cam4   # -> data/cams/lotA_cam4/occluder.png, occluder_check.jpg (눈으로 확인)
-실시간 시연 절차(폰 USB 연결, 새 위치 H, 줌 공유)는 [live_guide.md](live_guide.md).
 adb forward tcp:8081 tcp:8080   # 폰 USB 연결 (IP Webcam 서버 켠 뒤, 노트북 8080은 다른 프로그램이 써서 8081)
 python tools/live.py --cam lotA_cam1 --source http://127.0.0.1:8081/video   # 실시간. 영상 파일 경로를 주면 실제 속도로 재생, 원격 시연은 줌 화면 공유
 ```
+
+실시간 시연 절차(폰 USB 연결, 새 위치 H, 줌 공유)는 [live_guide.md](live_guide.md).
+
 - 시점이 너무 달라 일치점이 50개 미만이면 실패로 알리고, 그때는 손으로 찍습니다.
 - 검증점도 자동으로 찾은 점이라 표시되는 오차가 실제보다 작습니다. `map_overlay.png`를 꼭 눈으로 확인하세요.
 - 시험 결과 (lotA 세 cam을 하나씩 H를 모른다고 보고 나머지 두 cam으로 자동 계산):
