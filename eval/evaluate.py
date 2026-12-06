@@ -124,13 +124,28 @@ def score_events(gt: list[dict], pred: list[dict]) -> dict:
     """
     def hit(e: dict, p: dict) -> bool:
         same_zone = not e.get("zone_id") or e["zone_id"] == p["zone_id"]
-        return same_zone and float(p["start_sec"]) <= float(e["end_sec"]) and float(p["end_sec"]) >= float(e["start_sec"])
+        return (e.get("clip_id") == p.get("clip_id") and same_zone
+                and float(p["start_sec"]) <= float(e["end_sec"]) and float(p["end_sec"]) >= float(e["start_sec"]))
 
     park = [e for e in gt if e["type"] == "aisle_parking"]
     passing = [e for e in gt if e["type"] == "pass_through"]
-    found = [next((p for p in pred if hit(e, p)), None) for e in park]
-    false = [p for p in pred if not any(hit(e, p) for e in park)]
-    delays = [float(p["detect_sec"]) - float(e["start_sec"]) for e, p in zip(park, found) if p]
+    candidates = [[i for i, p in enumerate(pred) if hit(e, p)] for e in park]
+    matched: dict[int, int] = {}
+
+    def match(gt_idx: int, seen: set[int]) -> bool:
+        for pred_idx in candidates[gt_idx]:
+            if pred_idx in seen:
+                continue
+            seen.add(pred_idx)
+            if pred_idx not in matched or match(matched[pred_idx], seen):
+                matched[pred_idx] = gt_idx
+                return True
+        return False
+
+    for gt_idx in range(len(park)):
+        match(gt_idx, set())
+    false = [p for i, p in enumerate(pred) if i not in matched]
+    delays = [float(pred[i]["detect_sec"]) - float(park[j]["start_sec"]) for i, j in matched.items()]
     div = lambda a, b: a / b if b else float("nan")
     return {"gt": len(park), "pred": len(pred), "tp": len(delays),
             "precision": div(len(pred) - len(false), len(pred)), "recall": div(len(delays), len(park)),
@@ -148,9 +163,9 @@ def evaluate_events(clips: list[Path], split: str | None, out_root: Path, pred_n
         if not g.exists() or not p.exists():
             print(f"건너뜀 {clip.name}: {'gt_events.csv' if not g.exists() else '예측 events.csv'} 없음")
             continue
-        tag = lambda rows: [{**r, "zone_id": f"{clip.name}/{r['zone_id']}" if r.get("zone_id") else ""} for r in rows]
-        gt += tag(csv.DictReader(g.open()))
-        pred += tag(csv.DictReader(p.open()))
+        with g.open() as gt_file, p.open() as pred_file:
+            gt.extend({**r, "clip_id": clip.name} for r in csv.DictReader(gt_file))
+            pred.extend({**r, "clip_id": clip.name} for r in csv.DictReader(pred_file))
     return score_events(gt, pred)
 
 

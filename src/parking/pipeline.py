@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import shutil
 import subprocess
 import time
@@ -38,7 +39,8 @@ from parking.track import Tracker
 
 def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
                   image_size: tuple[int, int], P: np.ndarray | None = None,
-                  regions: dict | None = None, area: Polygon | None = None) -> tuple[list[dict], dict[str, int]]:
+                  regions: dict | None = None, area: Polygon | None = None,
+                  rows: dict[str, str] | None = None) -> tuple[list[dict], dict[str, int]]:
     """검출 1프레임 -> (판정 점·배정 칸이 붙은 검출 목록, 칸 상태 {id: 0/1/2}). 가시성·시간 보정 전.
 
     판정 점: contact.depth roof_frac (기본, P 필요) = 바닥 근점 + depth_frac·(지붕 원점 - 근점) | offset = 시선 방향 depth_offset_m.
@@ -91,14 +93,15 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
             det["footprint_map"] = np.float32(fp.exterior.coords[:-1])
             overlaps.append(slot_overlaps(fp, slots))
             sids.append(sid)
-        elif sid is not None:
-            overlaps.append({sid: 1.0})
+        else:
+            overlaps.append({sid: 1.0} if sid is not None else {})
+            sids.append(sid)
         out.append(det)
     if regions is not None:
         return out, volume_states([d["mask_polys_img"] for d in out], regions, cfg["slot_volume"]["tau"])[0]
     if fcfg["enabled"]:
         # 사각형이 겹친 칸은 판정 점 칸과 같은 줄 바로 옆 칸만 인정 (앞차에 가려 사각형이 밀려도 엉뚱한 칸을 막지 않게)
-        overlaps = [{k: r for k, r in ov.items() if s is None or k == s or adjacent(k, s, slots)}
+        overlaps = [{k: r for k, r in ov.items() if s is None or k == s or adjacent(k, s, slots, rows)}
                     for ov, s in zip(overlaps, sids)]
         st = footprint_states(overlaps, slots, fcfg["tau_occupy"], fcfg["tau_straddle"])
         for s in sids:  # 판정 점이 든 칸은 사각형이 밀려도 항상 점유
@@ -135,9 +138,10 @@ def illegal_zone(d: dict, zones: dict[str, Polygon], slots: dict, P: np.ndarray 
     return k if d["car_iou"] >= ic["full_car_iou"] else None
 
 
-def adjacent(a: str, b: str, slots: dict) -> bool:
-    """같은 줄(칸 id 첫 글자)에서 맞닿은 칸. ponytail: id 첫 글자 = 줄 가정 (lotA), 다른 lot은 map의 row로 바꿀 것."""
-    return a[0] == b[0] and slots[a].distance(slots[b]) < 0.05
+def adjacent(a: str, b: str, slots: dict, rows: dict[str, str] | None = None) -> bool:
+    """같은 줄에서 맞닿은 칸. 예전 지도에 row가 없으면 칸 ID 첫 글자를 사용한다."""
+    rows = rows or {}
+    return rows.get(a, a[:1]) == rows.get(b, b[:1]) and slots[a].distance(slots[b]) < 0.05
 
 
 def slot_occlusion(slots: dict, H, occ_mask: np.ndarray) -> dict[str, float]:
@@ -154,30 +158,47 @@ def slot_occlusion(slots: dict, H, occ_mask: np.ndarray) -> dict[str, float]:
     return out
 
 
+def load_projection(cfg: dict, H: np.ndarray) -> np.ndarray | None:
+    path = Path(cfg["box3d"]["intrinsics"])
+    if path.is_file():
+        with path.open() as f:
+            return camera_matrix(H, np.array(json.load(f)["K"]))
+    if cfg.get("slot_volume", {}).get("enabled") or (
+        cfg["footprint"]["enabled"] and cfg["footprint"].get("method") == "box3d"
+    ):
+        raise ValueError(f"3D 판정에 필요한 카메라 보정 파일이 없음: {path}")
+    return None
+
+
 def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir: Path | None = None,
         verbose: bool = True) -> Path:
     """out_dir: 결과 위치 (기본 outputs/<clip>). 검출 캐시는 outputs/<clip>/detections[_<fps>fps].jsonl (sampling.fps)."""
     meta = load_clip_meta(clip)
     fps_s = cfg["sampling"]["fps"]
+    if not math.isfinite(fps_s) or fps_s <= 0:
+        raise ValueError("sampling.fps는 양수여야 함")
     cache = out_root / clip.name / cache_name(fps_s)
     out_dir = Path(out_dir) if out_dir else out_root / clip.name
+    cam, m = load_cam(data / "cams" / meta["cam"]), load_map(data / "lots" / meta["lot"])
+    H, image_size = cam["H"], tuple(cam["image_size"])
+    slots = slots_from_map(m)
+    if not slots:
+        raise ValueError(f"지도에 주차 칸이 없음: {meta['lot']}")
+    P = load_projection(cfg, H)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not cache.exists():
         run_detection(clip / "video.mp4", cfg, cache, meta.get("valid_sec"))
     recs = load_cache(cache)
+    if not recs:
+        raise ValueError(f"검출 캐시에 프레임이 없음: {cache}")
     # 캐시 검출 중 기준 미만은 버림: 클래스별 model.class_conf가 있으면 그것, 없으면 model.conf (캐시 기준보다 높일 때만 효과)
     cc = {int(k): v for k, v in (cfg["model"].get("class_conf") or {}).items()}
     recs = [{**r, "dets": [d for d in r["dets"] if d["conf"] >= cc.get(d["cls"], cfg["model"]["conf"])]} for r in recs]
-    cam, m = load_cam(data / "cams" / meta["cam"]), load_map(data / "lots" / meta["lot"])
-    H, image_size = cam["H"], tuple(cam["image_size"])
-    slots = slots_from_map(m)
+    rows = {s["id"]: s["row"] for s in m["slots"] if s.get("row")}
     la = cfg.get("lot_area", {"enabled": False})
     area = lot_polygon(m, la["buffer_m"]) if la["enabled"] else None
-    P = regions = None
+    regions = None
     sv = cfg.get("slot_volume", {"enabled": False})
-    if Path(cfg["box3d"]["intrinsics"]).exists():  # 카메라 P = H + 렌즈 K: 시선 방향, 판정 점(지붕 원점), 3D 상자
-        K = np.array(json.load(open(cfg["box3d"]["intrinsics"]))["K"])
-        P = camera_matrix(H, K)
     if sv["enabled"]:
         regions = visible_regions(slots, P, sv["height_m"])
     o = cfg["occupancy"]
@@ -194,7 +215,7 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     if oc["enabled"] and occ_mask is not None:
         occ_ratio = slot_occlusion(slots, H, occ_mask)
     hidden = {k for k, r in occ_ratio.items() if r >= oc.get("tau", 1.0)}
-    uncertain = {k for k, v in vis.items() if o["vis_unknown"] <= v < o["vis_judge"]} | hidden
+    uncertain = {k for k, v in vis.items() if v >= o["vis_unknown"] and (v < o["vis_judge"] or k in hidden)}
     n_unknown = sum(v < o["vis_unknown"] for v in vis.values())
     if verbose:
         print(f"칸 {len(slots)}개: 판정 {len(slots) - n_unknown - len(uncertain)}, 불확실 {len(uncertain)}, "
@@ -208,6 +229,8 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
     writer = None
     if video:
         bev = cv2.imread(str(data / "lots" / meta["lot"] / m["bev_image"]))
+        if bev is None:
+            raise ValueError(f"탑뷰 이미지를 열 수 없음: {m['bev_image']}")
         M = map_to_bev_matrix(m["bev_px_per_m"], m["bev_origin_m"])
         Hinv = np.linalg.inv(np.asarray(H, float))
         occ_contours = [cv2.approxPolyDP(c, 2, True) for c in cv2.findContours(occ_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
@@ -218,6 +241,9 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
         zones_bev = [transform_points(np.float32(z.exterior.coords[:-1]), M) for z in zones.values()]
         cap, i_read = cv2.VideoCapture(str(clip / "video.mp4")), -1
         src_fps = cap.get(cv2.CAP_PROP_FPS)
+        if not cap.isOpened() or not math.isfinite(src_fps) or src_fps <= 0:
+            cap.release()
+            raise ValueError(f"출력용 원본 영상 또는 FPS를 읽을 수 없음: {clip / 'video.mp4'}")
         full_fps = cfg["render"].get("full_fps", False)
         step = max(1, round(src_fps / fps_s))
 
@@ -227,7 +253,7 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
         w.writerow(["frame_idx", "time_sec", "slot_id", "state"])
         wr.writerow(["frame_idx", "time_sec", "slot_id", "state"])
         for n, rec in enumerate(recs):
-            dets, raw = process_frame(rec["dets"], H, slots, cfg, image_size, P, regions, area)
+            dets, raw = process_frame(rec["dets"], H, slots, cfg, image_size, P, regions, area, rows)
             raw = apply_visibility(raw, vis, o["vis_unknown"])
             raw = {k: UNKNOWN if k in hidden and v == FREE else v for k, v in raw.items()}  # 고정 물체에 가린 칸: 차가 안 보여도 빈칸이라 하지 않음
             if tracker:  # 3차: 추적 + 구역 안 정지 시간
@@ -272,9 +298,15 @@ def run(clip: Path, cfg: dict, out_root: Path, data: Path, video: bool, out_dir:
                 if writer is None:
                     writer = cv2.VideoWriter(str(out_dir / "split_view.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
                                              src_fps if full_fps else cfg["render"]["video_fps"], (img.shape[1], img.shape[0]))
+                    if not writer.isOpened():
+                        raise ValueError(f"결과 영상을 열 수 없음: {out_dir / 'split_view.mp4'}")
                 writer.write(img)
             if n % 200 == 0:
                 print(f"  {n}/{len(recs)} ({time.time() - t0:.0f}s)")
+    if video:
+        cap.release()
+        if writer is None:
+            raise ValueError(f"검출 캐시의 프레임을 원본 영상에서 읽을 수 없음: {cache}")
     if writer is not None:
         writer.release()
         if shutil.which("ffmpeg"):  # mp4v -> H.264 (약 1/5~1/10 크기, 어디서나 재생)
@@ -310,7 +342,7 @@ def main() -> None:
     ap.add_argument("--fps", type=float, default=None, help="검출 fps (기본 configs의 sampling.fps). 2·10·30 권장")
     a = ap.parse_args()
     cfg = load_config(a.config)
-    if a.fps:
+    if a.fps is not None:
         cfg["sampling"]["fps"] = a.fps
     run(Path(a.clip), cfg, Path(a.out), Path(a.data), not a.no_video)
 

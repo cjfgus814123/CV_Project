@@ -71,3 +71,31 @@ def test_zone_given_by_caller_and_high_fps():
     for k in range(30 * 100):
         det.update(k / 30, [(1, np.array([6.0, 8.0]), None)])  # 점은 통로 안이지만 호출 쪽이 아니라고 함
     assert det.finish() == []
+
+
+def test_stop_timer_resets_after_long_tracking_gap():
+    det = StopDetector(AISLE, v_stop=0.3, t_stop=60, window_sec=5)
+    for t in range(31):
+        assert det.update(t, [(1, [6, 8], "AISLE1")]) == set()
+    for t in range(100, 140):
+        assert det.update(t, [(1, [6, 8], "AISLE1")]) == set()
+    assert det.finish() == []
+
+
+def test_active_stop_ends_on_zone_change():
+    det = StopDetector(AISLE, v_stop=0.3, t_stop=5, window_sec=2)
+    for t in range(6):
+        active = det.update(t, [(1, [6, 8], "AISLE1")])
+    assert active == {1}
+    assert det.update(6, [(1, [6, 8], "AISLE2")]) == set()
+    assert det.finish()[0]["end_sec"] == 5
+
+
+def test_event_matching_counts_each_prediction_once_and_respects_clip():
+    gt = [{"type": "aisle_parking", "zone_id": "", "clip_id": "one",
+           "start_sec": "0", "end_sec": "100"}] * 2
+    pred = [{"zone_id": "A", "clip_id": "one", "start_sec": "20", "end_sec": "70", "detect_sec": "65"},
+            {"zone_id": "A", "clip_id": "two", "start_sec": "20", "end_sec": "70", "detect_sec": "65"}]
+    result = score_events(gt, pred)
+    assert result["tp"] == result["false_alarms"] == 1
+    assert result["precision"] == result["recall"] == 0.5

@@ -21,7 +21,8 @@ from parking.homography import transform_points
 
 def lot_polygon(map_data: dict, buffer_m: float) -> Polygon:
     """맵의 칸·통로를 감싸는 볼록 다각형 + buffer_m (바닥 특징점을 고르는 범위)."""
-    pts = [p for z in map_data["slots"] + map_data.get("aisles", []) for p in z["polygon"]]
+    zones = map_data["slots"] + map_data.get("aisles", []) + map_data.get("no_parking", [])
+    pts = [p for z in zones for p in z["polygon"]]
     return MultiPoint(pts).convex_hull.buffer(buffer_m)
 
 

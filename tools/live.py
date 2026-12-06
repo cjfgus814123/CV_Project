@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import argparse
-import json
+import math
 import multiprocessing as mp
+from queue import Empty
 import threading
 import time
 from pathlib import Path
@@ -22,14 +23,14 @@ import numpy as np
 from shapely.geometry import Polygon
 
 from parking.autoh import lot_polygon
-from parking.box3d import camera_matrix
 from parking.detect import detect_frame, load_model
 from parking.homography import image_rect, map_polyline_to_img, map_to_bev_matrix, transform_points, visible_region_map
 from parking.illegal import StopDetector
 from parking.io import load_cam, load_config, load_map
 from parking.occupancy import FREE, UNKNOWN, apply_visibility, slot_visibility, slots_from_map, temporal_smooth
-from parking.pipeline import illegal_zone, process_frame, slot_occlusion
+from parking.pipeline import illegal_zone, load_projection, process_frame, slot_occlusion
 from parking.render import draw_frame_view, draw_legend, draw_map_view, split_view
+from parking.slot_volume import visible_regions
 from parking.track import Tracker
 
 
@@ -57,6 +58,7 @@ class Grabber(threading.Thread):
             self.frame, self.t = f, time.time()
             if self.is_file:
                 time.sleep(max(0.0, t0 + n * self.dt - time.time()))
+        self.cap.release()
 
 
 def setup(a) -> dict:
@@ -66,6 +68,8 @@ def setup(a) -> dict:
     m = load_map(data / "lots" / cam["lot_id"])
     H, image_size = np.asarray(cam["H"], float), tuple(cam["image_size"])
     slots = slots_from_map(m)
+    if not slots:
+        raise ValueError(f"지도에 주차 칸이 없음: {cam['lot_id']}")
     o, oc = cfg["occupancy"], cfg.get("occlusion", {"enabled": False})
     region = np.float64(cam["ground_roi_img"]) if cam.get("ground_roi_img") else image_rect(image_size)
     xs = np.array([p for s in m["slots"] for p in s["polygon"]])
@@ -78,9 +82,13 @@ def setup(a) -> dict:
     zones = {z["id"]: Polygon(z["polygon"]) for z in m.get("aisles", []) + m.get("no_parking", [])}
     M = map_to_bev_matrix(m["bev_px_per_m"], m["bev_origin_m"])
     ref = (image_size[0] / 2, image_size[1] - 1)
+    bev_path = data / "lots" / cam["lot_id"] / m["bev_image"]
+    bev = cv2.imread(str(bev_path))
+    if bev is None:
+        raise ValueError(f"탑뷰 이미지를 열 수 없음: {bev_path}")
     return dict(
         cfg=cfg, H=H, image_size=image_size, slots=slots, m=m, vis=vis, occ_mask=occ_mask, hidden=hidden,
-        uncertain=uncertain, zones=zones, M=M, bev=cv2.imread(str(data / "lots" / cam["lot_id"] / m["bev_image"])),
+        uncertain=uncertain, zones=zones, M=M, bev=bev,
         slots_img={s["id"]: map_polyline_to_img(s["polygon"], H, ref, closed=True) for s in m["slots"]},
         slots_bev={s["id"]: [transform_points(np.float32(s["polygon"]), M)] for s in m["slots"]},
         zones_bev=[transform_points(np.float32(z.exterior.coords[:-1]), M) for z in zones.values()],
@@ -93,11 +101,12 @@ def judge_worker(a, in_q, out_q) -> None:
     """별도 프로세스: (프레임, 시각) -> YOLO + 판정 + 오른쪽 지도 그림. 같은 프로세스면 GIL 때문에 화면이 멈춘다."""
     c = setup(a)
     cfg, H, slots, o, ic = c["cfg"], c["H"], c["slots"], c["cfg"]["occupancy"], c["cfg"]["illegal"]
-    zones, M, P = c["zones"], c["M"], None
+    zones, M, P = c["zones"], c["M"], load_projection(cfg, H)
     area = lot_polygon(c["m"], cfg["lot_area"]["buffer_m"]) if cfg.get("lot_area", {}).get("enabled") else None
-    if Path(cfg["box3d"]["intrinsics"]).exists():
-        P = camera_matrix(H, np.array(json.load(open(cfg["box3d"]["intrinsics"]))["K"]))
+    sv = cfg.get("slot_volume", {"enabled": False})
+    regions = visible_regions(slots, P, sv["height_m"]) if sv["enabled"] else None
     cc = {int(k): v for k, v in (cfg["model"].get("class_conf") or {}).items()}
+    rows = {s["id"]: s["row"] for s in c["m"]["slots"] if s.get("row")}
     tracker = Tracker(cfg, c["image_size"], a.fps) if c["illegal"] else None
     stops = StopDetector(zones, ic["v_stop_mps"], ic["t_stop_sec"], ic["window_sec"]) if tracker else None
     Hinv = np.linalg.inv(H)
@@ -108,7 +117,7 @@ def judge_worker(a, in_q, out_q) -> None:
         frame, t = item
         t0 = time.time()
         dets = [d for d in detect_frame(model, frame, cfg) if d["conf"] >= cc.get(d["cls"], cfg["model"]["conf"])]
-        dets, raw = process_frame(dets, H, slots, cfg, c["image_size"], P, None, area)
+        dets, raw = process_frame(dets, H, slots, cfg, c["image_size"], P, regions, area, rows)
         raw = apply_visibility(raw, c["vis"], o["vis_unknown"])
         raw = {k: UNKNOWN if k in c["hidden"] and v == FREE else v for k, v in raw.items()}
         if tracker:
@@ -140,6 +149,8 @@ def main() -> None:
     ap.add_argument("--fps", type=float, default=5, help="판정(검출) 횟수/초 상한. 2fps와 10fps 판정이 같았음 (tune)")
     ap.add_argument("--save", default=None, help="화면을 mp4로 저장할 경로 (선택)")
     a = ap.parse_args()
+    if not math.isfinite(a.fps) or a.fps <= 0:
+        ap.error("--fps는 양수여야 함")
 
     c = setup(a)
     slots, image_size = c["slots"], c["image_size"]
@@ -148,48 +159,68 @@ def main() -> None:
     worker = ctx.Process(target=judge_worker, args=(a, in_q, out_q), daemon=True)
     worker.start()
     print("모델 불러오는 중...")
-    out_q.get()  # 판정 프로세스 준비될 때까지
-
-    grab = Grabber(a.source)
-    grab.start()
-    while grab.frame is None and grab.alive:
-        time.sleep(0.05)
-    if grab.frame is None:
-        raise SystemExit("프레임을 받지 못함")
-    if grab.frame.shape[1::-1] != image_size:
-        raise SystemExit(f"스트림 해상도 {grab.frame.shape[1::-1]} != H.json {image_size}. IP Webcam 설정에서 해상도를 맞추세요")
-
-    empty = dict.fromkeys(slots, UNKNOWN)
-    r = dict(dets=[], states=empty, right=draw_map_view(c["bev"], c["slots_bev"], empty, [], c["uncertain"], [], c["zones_bev"]),
-             cars=0, illegal=0, sec=0.0)
-    t_start, busy, last_sent, writer = time.time(), False, 0.0, None
-    win = "live (q: quit)"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-    while grab.alive:
-        if busy and not out_q.empty():
-            r, busy = out_q.get(), False
-        if not busy and time.time() - last_sent >= 1 / a.fps:  # 판정 프로세스가 놀면 최신 프레임을 보냄
-            last_sent, busy = time.time(), True
-            in_q.put((grab.frame, last_sent - t_start))
-        judged = [s for s in slots if r["states"][s] != UNKNOWN]
-        header = (f"{a.cam} LIVE  t={time.time() - t_start:6.1f}s  free {sum(r['states'][s] == FREE for s in judged)} / {len(judged)}  "
-                  f"(unknown {len(slots) - len(judged)})  cars {r['cars']}" + (f"  illegal {r['illegal']}" if c["illegal"] else "")
-                  + f"  [judge {r['sec'] * 1000:.0f} ms]")
-        img = split_view(draw_legend(draw_frame_view(grab.frame, r["dets"], c["slots_img"], r["states"], c["uncertain"],
-                                                     c["occ_contours"])), r["right"], header, c["cfg"]["render"]["height"])
-        cv2.imshow(win, img)
-        if a.save:
-            if writer is None:
-                writer = cv2.VideoWriter(a.save, cv2.VideoWriter_fourcc(*"mp4v"), 30, img.shape[1::-1])
-            writer.write(img)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
+    while True:
+        try:
+            out_q.get(timeout=0.25)
             break
-    grab.alive = False
-    in_q.put(None) if not busy else None
-    worker.terminate()
-    if writer is not None:
-        writer.release()
-    cv2.destroyAllWindows()
+        except Empty:
+            if not worker.is_alive():
+                worker.join()
+                raise SystemExit(f"판정 프로세스 초기화 실패 (종료 코드 {worker.exitcode})")
+
+    grab, writer = None, None
+    try:
+        grab = Grabber(a.source)
+        grab.start()
+        while grab.frame is None and grab.alive:
+            time.sleep(0.05)
+        if grab.frame is None:
+            raise SystemExit("프레임을 받지 못함")
+        if grab.frame.shape[1::-1] != image_size:
+            raise SystemExit(f"스트림 해상도 {grab.frame.shape[1::-1]} != H.json {image_size}. IP Webcam 설정에서 해상도를 맞추세요")
+
+        empty = dict.fromkeys(slots, UNKNOWN)
+        r = dict(dets=[], states=empty, right=draw_map_view(c["bev"], c["slots_bev"], empty, [], c["uncertain"], [], c["zones_bev"]),
+                 cars=0, illegal=0, sec=0.0)
+        t_start, busy, last_sent = time.monotonic(), False, float("-inf")
+        win = "live (q: quit)"
+        cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        while grab.alive:
+            if not worker.is_alive():
+                worker.join()
+                raise SystemExit(f"판정 프로세스 종료 (종료 코드 {worker.exitcode})")
+            if busy:
+                try:
+                    r, busy = out_q.get_nowait(), False
+                except Empty:
+                    pass
+            if not busy and time.monotonic() - last_sent >= 1 / a.fps:  # 판정 프로세스가 놀면 최신 프레임을 보냄
+                last_sent, busy = time.monotonic(), True
+                in_q.put((grab.frame, last_sent - t_start))
+            judged = [s for s in slots if r["states"][s] != UNKNOWN]
+            header = (f"{a.cam} LIVE  t={time.monotonic() - t_start:6.1f}s  free {sum(r['states'][s] == FREE for s in judged)} / {len(judged)}  "
+                      f"(unknown {len(slots) - len(judged)})  cars {r['cars']}" + (f"  illegal {r['illegal']}" if c["illegal"] else "")
+                      + f"  [judge {r['sec'] * 1000:.0f} ms]")
+            img = split_view(draw_legend(draw_frame_view(grab.frame, r["dets"], c["slots_img"], r["states"], c["uncertain"],
+                                                         c["occ_contours"])), r["right"], header, c["cfg"]["render"]["height"])
+            cv2.imshow(win, img)
+            if a.save:
+                if writer is None:
+                    writer = cv2.VideoWriter(a.save, cv2.VideoWriter_fourcc(*"mp4v"), 30, img.shape[1::-1])
+                    if not writer.isOpened():
+                        raise SystemExit(f"출력 영상을 열 수 없음: {a.save}")
+                writer.write(img)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        if grab is not None:
+            grab.alive = False
+        if worker.is_alive():
+            worker.terminate()
+        worker.join()
+        if writer is not None:
+            writer.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

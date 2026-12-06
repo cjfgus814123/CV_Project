@@ -22,3 +22,14 @@ def test_process_frame_assigns_cars_and_drops_duplicate():
     out, states = process_frame(dets, cam["H"], slots, cfg, (IMG_W, IMG_H))
     assert len(out) == 2
     assert states == {"A01": 1, "A02": 0, "A03": 1, "A04": 0}
+
+
+def test_mixed_mask_and_box_only_detections_keep_their_slots():
+    cfg = load_config("configs/default.yaml")
+    cfg["contact"]["depth_offset_m"] = 0
+    slots = slots_from_map({"slots": slot_row((0, 0), (10, 0), (0, 5), 4, "A")})
+    box_only = {"cls": 2, "conf": 0.95, "bbox_img": [0.5, 1, 2, 4], "mask_polys_img": []}
+    masked = {"cls": 2, "conf": 0.9, "bbox_img": [8, 1, 9.5, 4],
+              "mask_polys_img": [[[8, 1], [9.5, 1], [9.5, 4], [8, 4]]]}
+    _, states = process_frame([box_only, masked], np.eye(3), slots, cfg, (100, 100))
+    assert states == {"A01": 1, "A02": 0, "A03": 0, "A04": 1}

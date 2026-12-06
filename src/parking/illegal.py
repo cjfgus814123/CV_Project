@@ -15,6 +15,7 @@ class StopDetector:
     def __init__(self, zones: dict[str, Polygon], v_stop: float, t_stop: float, window_sec: float):
         self.zones, self.v_stop, self.t_stop, self.window = zones, v_stop, t_stop, window_sec
         self.hist: dict[int, list[tuple[float, np.ndarray]]] = {}
+        self.in_zone: dict[int, tuple[str | None, float]] = {}
         self.run: dict[int, tuple[str, float]] = {}  # track -> (구역, 정지 시작 시각)
         self.active: dict[int, dict] = {}            # track -> 진행 중 이벤트
         self.events: list[dict] = []
@@ -38,6 +39,12 @@ class StopDetector:
         구역을 넘기지 않으면 점이 든 구역을 쓴다.
         """
         seen = set()
+        for tid, h in list(self.hist.items()):
+            if t - h[-1][0] > self.window:
+                del self.hist[tid]
+                self.in_zone.pop(tid, None)
+                self.run.pop(tid, None)
+                self._close(tid)
         for tid, p, *z in tracks:
             seen.add(tid)
             h = self.hist.setdefault(tid, [])
@@ -45,12 +52,16 @@ class StopDetector:
             while len(h) > 2 and h[1][0] <= t - self.window - 1:  # 속도 창 + 여유 1초만 유지 (fps 무관)
                 h.pop(0)
             zone, v = (z[0] if z else self._zone(p)), self._speed(h)
+            prev_zone, entered = self.in_zone.get(tid, (None, t))
+            if zone != prev_zone:
+                entered = t
+                self.run.pop(tid, None)
+                self._close(tid)
+            self.in_zone[tid] = (zone, entered)
             stopped = zone is not None and v is not None and v < self.v_stop
             if stopped:
-                z0, t0 = self.run.get(tid, (zone, t - self.window))  # 정지 시작 = 속도 창의 시작
-                if z0 != zone:
-                    z0, t0 = zone, t
-                self.run[tid] = (z0, t0)
+                _, t0 = self.run.get(tid, (zone, max(entered, t - self.window)))
+                self.run[tid] = (zone, t0)
                 if tid not in self.active and t - t0 >= self.t_stop:
                     self.active[tid] = {"track_id": tid, "zone_id": zone, "start_sec": round(t0, 2),
                                         "detect_sec": round(t, 2), "end_sec": round(t, 2)}

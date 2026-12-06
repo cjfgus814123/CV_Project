@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import cv2
 import numpy as np
@@ -71,38 +73,46 @@ def run_detection(video_path: str | Path, cfg: dict, cache_path: str | Path,
                   valid_sec: tuple[float, float] | None = None, vis_dir: str | Path | None = None,
                   vis_every: int = 0) -> Path:
     """sampling.fps 간격으로 검출해 프레임별 JSONL로 저장한다. valid_sec 밖의 프레임은 건너뜀."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise ValueError(f"영상을 열 수 없음: {video_path}")
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    step = max(1, round(fps / cfg["sampling"]["fps"]))
-    t0, t1 = valid_sec if valid_sec else (0.0, float("inf"))
-    model = load_model(cfg)
+    sample_fps = cfg["sampling"]["fps"]
+    if not math.isfinite(sample_fps) or sample_fps <= 0:
+        raise ValueError("sampling.fps는 양수여야 함")
     cache_path = Path(cache_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if vis_dir:
         Path(vis_dir).mkdir(parents=True, exist_ok=True)
-
+    t0, t1 = valid_sec if valid_sec else (0.0, float("inf"))
     n, n_det, t_start, i = 0, 0, time.time(), 0
-    with cache_path.open("w", encoding="utf-8") as f:
-        while True:
-            t = i / fps
-            take = i % step == 0 and t0 <= t <= t1
-            ok = cap.grab()  # 건너뛸 프레임은 grab만 (색 변환 생략) -> 순서대로 세면서도 빠름
-            if not ok:
-                break
-            if take:
-                ok, frame = cap.retrieve()
-                if not ok:
-                    break
-                dets = detect_frame(model, frame, cfg)
-                f.write(json.dumps({"frame_idx": i, "time_sec": round(t, 3), "dets": dets}) + "\n")
-                if vis_dir and vis_every and n % vis_every == 0:
-                    cv2.imwrite(str(Path(vis_dir) / f"f{i:06d}.jpg"), _draw(frame, dets))
-                n += 1
-                n_det += len(dets)
-            i += 1
-    cap.release()
+    cap = cv2.VideoCapture(str(video_path))
+    tmp = None
+    try:
+        if not cap.isOpened():
+            raise ValueError(f"영상을 열 수 없음: {video_path}")
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError(f"영상 FPS를 확인할 수 없음: {video_path}")
+        step = max(1, round(fps / sample_fps))
+        model = load_model(cfg)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache_path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            while (t := i / fps) <= t1 and cap.grab():
+                if i % step == 0 and t >= t0:
+                    ok, frame = cap.retrieve()
+                    if not ok:
+                        raise ValueError(f"영상 프레임 {i} 디코딩 실패: {video_path}")
+                    dets = detect_frame(model, frame, cfg)
+                    f.write(json.dumps({"frame_idx": i, "time_sec": round(t, 3), "dets": dets}) + "\n")
+                    if vis_dir and vis_every and n % vis_every == 0:
+                        cv2.imwrite(str(Path(vis_dir) / f"f{i:06d}.jpg"), _draw(frame, dets))
+                    n += 1
+                    n_det += len(dets)
+                i += 1
+        if n == 0:
+            raise ValueError(f"검출할 프레임이 없음: {video_path} (valid_sec={valid_sec})")
+        tmp.replace(cache_path)
+    finally:
+        cap.release()
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     dt = time.time() - t_start
     print(f"{n}프레임 검출 (step {step}, 원본 {fps:.2f}fps), 평균 {n_det / max(n, 1):.1f}대/프레임, "
           f"{dt:.0f}s ({dt / max(n, 1) * 1000:.0f} ms/프레임, 영상 디코딩 포함) -> {cache_path}")
