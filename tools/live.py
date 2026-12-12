@@ -15,6 +15,8 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import signal
+import sys
 from queue import Empty
 import threading
 import time
@@ -231,6 +233,8 @@ def main() -> None:
     if not math.isfinite(a.fps) or a.fps <= 0:
         ap.error("--fps는 양수여야 함")
 
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # kill·터미널 닫기에도 finally가 돌아 판정 프로세스(GPU)를 정리하게
+        signal.signal(sig, lambda *_: sys.exit(0))
     c = setup(a)
     web = Web(c, a.cam, a.serve) if a.serve else None
     slots, image_size = c["slots"], c["image_size"]
