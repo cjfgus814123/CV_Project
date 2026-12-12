@@ -15,7 +15,7 @@
 ```bash
 cd ~/CV_Project && source .venv/bin/activate      # 터미널마다 먼저
 adb forward tcp:8081 tcp:8080                     # 폰 USB 연결 (3단계)
-python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video \
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --intrinsics data/calib/ipwebcam/calib.json \
     --push https://parking-live.cvteam3.workers.dev --serve 8000
 ```
 
@@ -37,7 +37,8 @@ python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video \
 | 해상도 | **1920×1080** | H.json과 같아야 함 (다르면 프로그램이 멈추고 알려 줌) |
 | 카메라 | 후면 **0.5배 광각** | 촬영·캘리브레이션과 같은 렌즈 |
 | 방향 | 가로 | |
-| 초점 | 무한대(고정) | 자동 초점이 흔들리면 검출이 흔들림 |
+| 초점 | 무한대(고정) | 자동 초점이 흔들리면 검출이 흔들림 (체커보드 촬영 때만 자동) |
+| 줌 | **1배 그대로** | 바꾸면 K(화각)가 달라져 1-1을 다시 해야 함 |
 | 노출 | 고정 | |
 | 화면 꺼짐 방지 | 켜기 | 꺼지면 송출이 멈출 수 있음 |
 
@@ -45,7 +46,7 @@ python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video \
 
 기본 카메라 앱 영상은 폰이 왜곡을 이미 펴서 저장했습니다 (k1 ≈ 0.006, 가장자리 최대 약 4.5px → 보정 생략).
 IP Webcam은 카메라 원본을 보낼 수 있어 다를 수 있으니 한 번 확인합니다.
-3단계(USB 연결)를 먼저 하고, 체커보드(내부 코너 8×6, 20mm 칸)를 **화면 네 모서리·가장자리까지** 움직이며 1분 촬영:
+3단계(USB 연결)를 먼저 하고, **초점을 자동으로** 바꾼 뒤 체커보드(내부 코너 8×6, 20mm 칸)를 40~80cm 거리에서 **화면 네 모서리·가장자리까지** 움직이며 1분 촬영:
 
 ```bash
 mkdir -p data/calib/ipwebcam
@@ -55,7 +56,20 @@ python src/parking/calibrate.py --video data/calib/ipwebcam/checker.mp4 --patter
 ```
 
 - 출력의 가장자리 커버리지 경고가 나오면 모서리를 더 덮어 다시 찍습니다 (가운데만 덮으면 가장자리 보정이 발산).
-- 왜곡 계수가 0에 가까우면 그대로 사용 (기준: 기본 카메라 앱 k1 ≈ 0.006, 가장자리 최대 약 4.5px). 크게 나오면 해당 cam의 `H.json`에서 `undistort: true`로 바꾸고 H를 다시 만듭니다.
+- 촬영이 끝나면 초점을 다시 무한대(고정)로.
+
+**결과 (2026-12-12, IP Webcam 0.5배 1920×1080, 체커보드 135장, RMS 0.52px, 커버리지 89% / 가장자리 80%)**
+
+| | 기본 카메라 앱 (촬영 영상) | IP Webcam (실시간) |
+|---|---|---|
+| fx (가로 화각) | 936 (91°) | **714 (107°)** |
+| k1, k2 | 0.006, −0.007 | 0.021, −0.016 |
+| 왜곡으로 밀리는 거리 | 화면 대부분 5px 이하 | 화면 가로·세로 바깥 5~10%를 뺀 곳 5px 이하. 맨 가장자리 16~47px, 네 모서리 약 65px (모서리는 체커보드가 안 닿아 추정값) |
+
+- **왜곡 보정은 생략** (안쪽은 기존 영상과 같은 수준). 대신 H 대응점(4단계)을 **화면 맨 가장자리·모서리에 찍지 않습니다.**
+- **화각이 다릅니다** (IP Webcam이 더 넓음, 기본 카메라 앱은 손떨림 보정으로 잘라 저장하는 것으로 보임).
+  판정 점(지붕 원점)과 불법주차 3D 상자는 카메라 P = H + K를 쓰므로, 실시간에서는 **`--intrinsics data/calib/ipwebcam/calib.json`을 꼭 붙입니다** (안 붙이면 기존 영상용 K로 계산).
+- `data/calib/ipwebcam/calib.json`은 git에 없으니 다른 노트북에서 할 때는 복사합니다 (토큰 파일과 같이).
 
 ## 2. 삼각대 설치
 
@@ -95,6 +109,7 @@ python tools/setup_cam.py --clip data/clips/lotA_cam9_live --auto
 
 - 화면에서 `m`: 지도 칸이 주차선과 맞는지 확인. 틀린 점은 **오른쪽 클릭으로 지우기 / 끌어서 옮기기**, `s` 저장.
 - 자동이 실패하면 (시점이 기존 cam과 많이 다를 때) `--auto` 없이 손으로 찍습니다: 6점 이상, **줄 양 끝까지**.
+- 화면 맨 가장자리(바깥 5%)·네 모서리의 점은 쓰지 않습니다 (IP Webcam 렌즈 왜곡이 큰 곳, 1-1).
 - 저장 후 `data/cams/lotA_cam9/map_overlay.png`에서 칸이 선과 맞는지 한 번 더 확인.
 
 ## 5. 나무·기둥 마스크 (삼각대 위치마다 1번)
@@ -109,15 +124,15 @@ python tools/make_occluder.py --cams lotA_cam9
 ## 6. 실행
 
 ```bash
-python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video
-python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --save outputs/live_cam9.mp4   # 화면 녹화 (발표 백업)
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --intrinsics data/calib/ipwebcam/calib.json
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --intrinsics data/calib/ipwebcam/calib.json --save outputs/live_cam9.mp4   # 화면 녹화 (발표 백업)
 ```
 
 - 창 이름 `live (q: quit)`, **q**로 종료.
 - 다른 기기에서 보려면 `--push https://parking-live.cvteam3.workers.dev` (어디서나) / `--serve 8000` (같은 와이파이)를 붙입니다 (7단계).
 - 화면: 왼쪽 원본 + 칸 색 + 검출, 오른쪽 2D 지도. 머리말에 빈자리 수 / 판정 칸 수, 판단불가 수, 차 수, 판정 1회 시간(`judge ... ms`).
 - 색: 빈칸 초록 / 점유 빨강 / 판단불가 회색 / 불법주차 주황.
-- 폰이 없을 때: `--source`에 영상 파일 경로를 주면 같은 화면이 실제 속도로 재생됩니다.
+- 폰이 없을 때: `--source`에 영상 파일 경로를 주면 같은 화면이 실제 속도로 재생됩니다 (촬영 영상이라 `--intrinsics`는 붙이지 않음).
   ```bash
   python tools/live.py --cam lotA_cam1 --source data/clips/lotA_cam1_full/video.mp4
   ```

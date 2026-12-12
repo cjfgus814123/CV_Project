@@ -72,6 +72,8 @@ class Grabber(threading.Thread):
 def setup(a) -> dict:
     """cam마다 고정인 것 (지도, H, 가시 영역, 나무 가림 칸, 그리기용 좌표). 화면·판정 프로세스가 각자 만든다."""
     cfg, data = load_config(a.config), Path(a.data)
+    if a.intrinsics:  # 판정 점(roof_frac)·3D 상자의 카메라 P = H + K. IP Webcam은 기본 카메라 앱과 화각이 달라 K가 다름
+        cfg["box3d"]["intrinsics"] = a.intrinsics
     cam = load_cam(data / "cams" / a.cam)
     m = load_map(data / "lots" / cam["lot_id"])
     H, image_size = np.asarray(cam["H"], float), tuple(cam["image_size"])
@@ -281,6 +283,7 @@ def main() -> None:
     ap.add_argument("--source", required=True, help="스트림 URL (http://IP:8080/video, rtsp://...), 영상 파일, 웹캠 번호")
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--data", default="data")
+    ap.add_argument("--intrinsics", default=None, help="렌즈 내부 파라미터 calib.json (IP Webcam: data/calib/ipwebcam/calib.json). 없으면 configs의 box3d.intrinsics")
     ap.add_argument("--fps", type=float, default=5, help="판정(검출) 횟수/초 상한. 2fps와 10fps 판정이 같았음 (tune)")
     ap.add_argument("--save", default=None, help="화면을 mp4로 저장할 경로 (선택)")
     ap.add_argument("--serve", type=int, default=None, metavar="PORT", help="웹 보기 포트 (예: 8000). 같은 망의 브라우저에서 2D 맵을 봄")
