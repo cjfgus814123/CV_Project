@@ -154,7 +154,7 @@ class Web:
     def __init__(self, c: dict, cam: str, port: int):
         self.cond, self.ver, self.msg, self.left = threading.Condition(), 0, b"", None
         self.html = (Path(__file__).with_name("live_web.html")).read_bytes()
-        self.bev = cv2.imencode(".png", c["bev"])[1].tobytes()
+        self.bev = cv2.imencode(".jpg", c["bev"], [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()  # PNG 843KB -> JPEG 약 100KB (느린 터널)
         rows = {s["id"]: s.get("row") or s["id"][:1] for s in c["m"]["slots"]}
         self.map = json.dumps(dict(
             cam=cam, size=c["bev"].shape[1::-1], illegal=c["illegal"], uncertain=sorted(c["uncertain"]),
@@ -193,11 +193,11 @@ class Web:
                     self._send(web.html, "text/html; charset=utf-8")
                 elif path == "/map.json":
                     self._send(web.map, "application/json")
-                elif path == "/bev.png":
-                    self._send(web.bev, "image/png")
+                elif path == "/bev.jpg":
+                    self._send(web.bev, "image/jpeg")
                 elif path == "/frame.jpg" and web.left is not None:
-                    small = cv2.resize(web.left, (960, round(960 * web.left.shape[0] / web.left.shape[1])))
-                    self._send(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes(), "image/jpeg")
+                    small = cv2.resize(web.left, (640, round(640 * web.left.shape[0] / web.left.shape[1])), interpolation=cv2.INTER_AREA)
+                    self._send(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes(), "image/jpeg")
                 elif path == "/events":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")

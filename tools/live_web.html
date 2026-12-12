@@ -126,7 +126,7 @@ fetch("map.json").then(r => r.json()).then(m => {
   if (!m.illegal) $("illtile").style.display = "none";
   const svg = $("map");
   svg.setAttribute("viewBox", `0 0 ${m.size[0]} ${m.size[1]}`);
-  el("image", {href: "bev.png", width: m.size[0], height: m.size[1], class: "bev"}, svg);
+  el("image", {href: "bev.jpg", width: m.size[0], height: m.size[1], class: "bev"}, svg);
   for (const z of m.zones) el("polygon", {points: z.map(p => p.join(",")).join(" "), class: "zone"}, svg);
   for (const s of m.slots) {
     s.el = el("polygon", {points: s.poly.map(p => p.join(",")).join(" "), class: "slot s-1"}, svg);
