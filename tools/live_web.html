@@ -124,6 +124,7 @@ fetch("map.json").then(r => r.json()).then(m => {
   M = m;
   $("cam").textContent = m.cam;
   if (!m.illegal) $("illtile").style.display = "none";
+  if (!m.camera) $("camtoggle").closest(".card").style.display = "none";  // 클라우드판은 카메라 없음
   const svg = $("map");
   svg.setAttribute("viewBox", `0 0 ${m.size[0]} ${m.size[1]}`);
   el("image", {href: "bev.jpg", width: m.size[0], height: m.size[1], class: "bev"}, svg);

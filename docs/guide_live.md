@@ -114,7 +114,20 @@ hostname -I        # 첫 번째 주소 = 노트북 IP (예: 192.168.219.103)
 - 여러 명이 동시에 봐도 됩니다. 읽기 전용 (조작 기능 없음).
 - 안 열리면: 노트북과 같은 와이파이인지, 학교 와이파이가 기기끼리 연결을 막는지(이 경우 폰 핫스팟에 둘 다 연결), 방화벽(`sudo ufw allow 8000`).
 
-**다른 망에서 보기 (공개 주소)**: `--serve 8000`을 켠 채로 다른 터미널에서 둘 중 하나.
+**다른 망에서 보기 — 클라우드 (추천)**: 노트북이 칸 상태를 Cloudflare Worker로 올리고, 보는 사람은 고정 주소로 봅니다.
+
+```bash
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --push https://parking-live.cvteam3.workers.dev
+```
+
+- 보는 주소: **https://parking-live.cvteam3.workers.dev** (항상 같음, 어느 망에서나). `--serve 8000`과 같이 써도 됩니다.
+- 갱신 약 0.5초 (판정 속도와 같음, 2026-12-12 cam7 영상으로 측정). 카메라 화면은 보내지 않습니다 (공개 주소).
+- 노트북이 꺼지면 마지막 상태가 남고 화면 위에 "갱신 지연"이 뜹니다.
+- 올리기 토큰: `data/cloud_token.txt` (git에 안 올림). 없으면 `--push`가 실패하니 다른 노트북에서 할 때는 이 파일을 복사.
+- 무료 한도 하루 10만 요청: 기본 0.5초 간격이면 약 13시간. 더 오래 켤 때는 `--push-sec 2`.
+- Worker 코드는 `cloud/` (웹 화면은 `tools/live_web.html`을 그대로 씀). 고친 뒤 다시 올리기: `cd cloud && npx wrangler deploy`.
+
+**다른 망에서 보기 — 임시 터널**: `--serve 8000`을 켠 채로 다른 터미널에서 둘 중 하나.
 
 ```bash
 ssh -R 80:localhost:8000 nokey@localhost.run        # 설치 없음. 출력된 https://xxxx.lhr.life 주소를 보냄

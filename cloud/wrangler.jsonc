@@ -1,0 +1,9 @@
+// 실시간 웹 보기 클라우드판: live.py --push 가 칸 상태를 올리고, 보는 사람은 https://parking-live.cvteam3.workers.dev
+{
+  "name": "parking-live",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }]
+}

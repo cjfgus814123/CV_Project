@@ -127,7 +127,7 @@ python eval/pr_curve.py --clips data/clips/lotA_* --split test      # 신뢰도 
 
 # 4) 실시간 (폰 IP Webcam, USB)
 adb forward tcp:8081 tcp:8080
-python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --serve 8000   # 브라우저: http://노트북IP:8000
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --serve 8000   # 브라우저: http://노트북IP:8000 (다른 망: --push https://parking-live.cvteam3.workers.dev)
 ```
 
 GUI 도구(setup_cam, build_map, label_gt)는 OpenCV 창으로 열리며 키 안내가 화면에 나옵니다 (`u` 되돌리기, `s` 저장, `q` 종료).

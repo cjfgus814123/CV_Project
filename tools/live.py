@@ -3,6 +3,7 @@
     python tools/live.py --cam lotA_cam9 --source http://폰IP:8080/video          # IP Webcam (안드로이드)
     python tools/live.py --cam lotA_cam1 --source data/clips/lotA_cam1_full/video.mp4   # 파일을 실제 속도로 (시연·검증용)
     ... --serve 8000   # 웹 보기: 다른 기기 브라우저에서 http://노트북IP:8000 (2D 맵·빈자리 수, 카메라는 켜면 1초 1장)
+    ... --push https://parking-live.cvteam3.workers.dev   # 클라우드 웹 보기 (cloud/, 토큰 data/cloud_token.txt), 어느 망에서나 같은 주소
 
 받기 스레드(항상 최신 프레임 1장만 보관, 밀린 프레임은 버림) / 판정 프로세스(YOLO + 판정, GIL을 피하려고 별도 프로세스) /
 화면(매 프레임 직전 판정 결과를 덧그림).
@@ -20,6 +21,8 @@ import sys
 from queue import Empty
 import threading
 import time
+import http.client
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -151,19 +154,71 @@ class Web:
     """--serve: 판정 결과를 브라우저로. 영상이 아니라 칸 상태 JSON(SSE)만 보내 느린 와이파이에서도 끊기지 않게.
     지도는 브라우저가 map.json + bev.png로 직접 그린다. 카메라 화면은 요청할 때만 작은 JPEG."""
 
-    def __init__(self, c: dict, cam: str, port: int):
+    def __init__(self, c: dict, cam: str, port: int | None, push: str | None = None, token: str = "", push_sec: float = 1.0):
         self.cond, self.ver, self.msg, self.left = threading.Condition(), 0, b"", None
         self.html = (Path(__file__).with_name("live_web.html")).read_bytes()
         self.bev = cv2.imencode(".jpg", c["bev"], [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()  # PNG 843KB -> JPEG 약 100KB (느린 터널)
         rows = {s["id"]: s.get("row") or s["id"][:1] for s in c["m"]["slots"]}
         self.map = json.dumps(dict(
-            cam=cam, size=c["bev"].shape[1::-1], illegal=c["illegal"], uncertain=sorted(c["uncertain"]),
+            cam=cam, size=c["bev"].shape[1::-1], illegal=c["illegal"], uncertain=sorted(c["uncertain"]), camera=bool(port),
             slots=[dict(id=k, row=rows[k], poly=np.round(np.reshape(v[0], (-1, 2)).astype(float), 1).tolist()) for k, v in c["slots_bev"].items()],
             zones=[np.round(np.reshape(z, (-1, 2)).astype(float), 1).tolist() for z in c["zones_bev"]])).encode()
-        srv = ThreadingHTTPServer(("0.0.0.0", port), self._handler())
-        srv.daemon_threads = True
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        print(f"웹 보기: http://<이 노트북 IP>:{port}  (같은 컴퓨터면 http://127.0.0.1:{port})")
+        if port:
+            srv = ThreadingHTTPServer(("0.0.0.0", port), self._handler())
+            srv.daemon_threads = True
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            print(f"웹 보기: http://<이 노트북 IP>:{port}  (같은 컴퓨터면 http://127.0.0.1:{port})")
+        if push:
+            threading.Thread(target=self._pusher, args=(push.rstrip("/"), token, push_sec), daemon=True).start()
+            print(f"클라우드 웹 보기: {push}")
+
+    def _pusher(self, url: str, token: str, every: float) -> None:
+        """클라우드로: 시작할 때 지도·배경 1번, 그다음 새 판정이 나올 때마다 칸 상태 (간격은 최소 every초).
+        연결을 유지해 요청마다 TLS 핸드셰이크를 다시 하지 않는다 (1회 약 0.3초 -> 0.05초).
+        카메라 화면은 보내지 않는다 (공개 주소 + 무료 한도). 실패해도 판정은 계속, 다시 시도."""
+        u = urllib.parse.urlsplit(url)
+        headers = {"Authorization": f"Bearer {token}", "User-Agent": "parking-live/1.0"}  # 기본 Python-urllib은 Cloudflare가 403
+        conn = None
+
+        def post(path: str, body: bytes, ctype: str) -> None:
+            nonlocal conn
+            conn = conn or http.client.HTTPSConnection(u.netloc, timeout=5)
+            try:
+                conn.request("POST", u.path + path, body, {**headers, "Content-Type": ctype})
+                r = conn.getresponse()
+                r.read()
+            except Exception:
+                conn.close()
+                conn = None
+                raise
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status} {path}")
+
+        map_cloud = json.dumps({**json.loads(self.map), "camera": False}).encode()
+        sent_setup, sent_ver, last, err = False, 0, 0.0, None
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.ver != sent_ver or not sent_setup, timeout=10)
+            time.sleep(max(0.0, last + every - time.monotonic()))
+            try:
+                if not sent_setup:
+                    post("/setup/map", map_cloud, "application/json")
+                    post("/setup/bev", self.bev, "image/jpeg")
+                    sent_setup = True
+                with self.cond:
+                    ver, msg = self.ver, self.msg
+                if ver != sent_ver and msg:
+                    last = time.monotonic()
+                    post("/push", msg, "application/json")
+                    sent_ver = ver
+                if err:
+                    print("클라우드 전송 다시 연결됨")
+                err = None
+            except Exception as e:  # 네트워크 끊김·401 등: 한 번만 알리고 계속 시도
+                if str(e) != err:
+                    print(f"클라우드 전송 실패 (계속 시도): {e}")
+                err = str(e)
+                time.sleep(2)
 
     def publish(self, r: dict) -> None:
         msg = dict(states=r["states"], cars=r["cars"], illegal=r["illegal"], judge_ms=r["sec"] * 1000,
@@ -229,6 +284,9 @@ def main() -> None:
     ap.add_argument("--fps", type=float, default=5, help="판정(검출) 횟수/초 상한. 2fps와 10fps 판정이 같았음 (tune)")
     ap.add_argument("--save", default=None, help="화면을 mp4로 저장할 경로 (선택)")
     ap.add_argument("--serve", type=int, default=None, metavar="PORT", help="웹 보기 포트 (예: 8000). 같은 망의 브라우저에서 2D 맵을 봄")
+    ap.add_argument("--push", default=None, metavar="URL", help="클라우드 웹 보기 주소 (cloud/ Worker). 칸 상태를 올림")
+    ap.add_argument("--push-token", default="data/cloud_token.txt", help="Worker의 PUSH_TOKEN과 같은 값이 든 파일")
+    ap.add_argument("--push-sec", type=float, default=0.5, help="클라우드로 올리는 최소 간격(초). 무료 한도 하루 10만 요청 (0.5초 = 약 13시간)")
     a = ap.parse_args()
     if not math.isfinite(a.fps) or a.fps <= 0:
         ap.error("--fps는 양수여야 함")
@@ -236,7 +294,8 @@ def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGHUP):  # kill·터미널 닫기에도 finally가 돌아 판정 프로세스(GPU)를 정리하게
         signal.signal(sig, lambda *_: sys.exit(0))
     c = setup(a)
-    web = Web(c, a.cam, a.serve) if a.serve else None
+    token = Path(a.push_token).read_text().strip() if a.push else ""
+    web = Web(c, a.cam, a.serve, a.push, token, a.push_sec) if a.serve or a.push else None
     slots, image_size = c["slots"], c["image_size"]
     ctx = mp.get_context("spawn")  # CUDA는 fork 금지
     in_q, out_q = ctx.Queue(maxsize=1), ctx.Queue()
