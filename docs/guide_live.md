@@ -1,13 +1,25 @@
 # 실시간 시연 가이드 (폰 + 노트북)
 
-삼각대에 고정한 스마트폰 영상을 USB로 노트북에 받아, 영상 파일과 **같은 판정 로직**으로 칸 상태를 실시간 Split-View로 보여 줍니다.
-다른 기기에서는 **웹 보기**(브라우저로 2D 맵·빈자리 수)나 줌 화면 공유로 봅니다.
+삼각대에 고정한 스마트폰 영상을 USB로 노트북에 받아, 영상 파일과 **같은 판정 로직**으로 칸 상태를 실시간으로 보여 줍니다.
+결과는 노트북 창(Split-View) 말고도 브라우저로 볼 수 있습니다.
 
 ```
 폰(IP Webcam, 삼각대) ──USB(adb)──▶ 노트북(GPU): YOLO + 판정 → Split-View 창
-                                                        ├─ 웹 보기 (--serve) ──와이파이──▶ 브라우저 (폰·노트북)
-                                                        └─ 줌 화면 공유 ──────────────▶ 멀리 있는 사람
+                                         ├─ --push  ──▶ Cloudflare ──▶ https://parking-live.cvteam3.workers.dev (어디서나)
+                                         ├─ --serve ──▶ http://노트북IP:8000 (같은 와이파이, 카메라 화면 포함)
+                                         └─ 줌 화면 공유 ──▶ 회의 참가자
 ```
+
+**빠른 실행 (H·나무 마스크가 이미 있는 위치)**
+
+```bash
+cd ~/CV_Project && source .venv/bin/activate      # 터미널마다 먼저
+adb forward tcp:8081 tcp:8080                     # 폰 USB 연결 (3단계)
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video \
+    --push https://parking-live.cvteam3.workers.dev --serve 8000
+```
+
+보는 사람에게는 **https://parking-live.cvteam3.workers.dev** 를 보냅니다. 종료는 창에서 **q**.
 
 ## 준비물
 
@@ -28,6 +40,22 @@
 | 초점 | 무한대(고정) | 자동 초점이 흔들리면 검출이 흔들림 |
 | 노출 | 고정 | |
 | 화면 꺼짐 방지 | 켜기 | 꺼지면 송출이 멈출 수 있음 |
+
+## 1-1. 렌즈 왜곡 확인 (폰·앱을 바꿨을 때 1번)
+
+기본 카메라 앱 영상은 폰이 왜곡을 이미 펴서 저장했습니다 (k1 ≈ 0.006, 가장자리 최대 약 4.5px → 보정 생략).
+IP Webcam은 카메라 원본을 보낼 수 있어 다를 수 있으니 한 번 확인합니다.
+3단계(USB 연결)를 먼저 하고, 체커보드(내부 코너 8×6, 20mm 칸)를 **화면 네 모서리·가장자리까지** 움직이며 1분 촬영:
+
+```bash
+mkdir -p data/calib/ipwebcam
+ffmpeg -i http://127.0.0.1:8081/video -t 60 -c:v libx264 -pix_fmt yuv420p data/calib/ipwebcam/checker.mp4
+python src/parking/calibrate.py --video data/calib/ipwebcam/checker.mp4 --pattern 8 6 --square-mm 20 \
+    --out data/calib/ipwebcam/calib.json --preview data/calib/ipwebcam/checker.mp4
+```
+
+- 출력의 가장자리 커버리지 경고가 나오면 모서리를 더 덮어 다시 찍습니다 (가운데만 덮으면 가장자리 보정이 발산).
+- 왜곡 계수가 0에 가까우면 그대로 사용 (기준: 기본 카메라 앱 k1 ≈ 0.006, 가장자리 최대 약 4.5px). 크게 나오면 해당 cam의 `H.json`에서 `undistort: true`로 바꾸고 H를 다시 만듭니다.
 
 ## 2. 삼각대 설치
 
@@ -86,6 +114,7 @@ python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --save
 ```
 
 - 창 이름 `live (q: quit)`, **q**로 종료.
+- 다른 기기에서 보려면 `--push https://parking-live.cvteam3.workers.dev` (어디서나) / `--serve 8000` (같은 와이파이)를 붙입니다 (7단계).
 - 화면: 왼쪽 원본 + 칸 색 + 검출, 오른쪽 2D 지도. 머리말에 빈자리 수 / 판정 칸 수, 판단불가 수, 차 수, 판정 1회 시간(`judge ... ms`).
 - 색: 빈칸 초록 / 점유 빨강 / 판단불가 회색 / 불법주차 주황.
 - 폰이 없을 때: `--source`에 영상 파일 경로를 주면 같은 화면이 실제 속도로 재생됩니다.
@@ -101,7 +130,35 @@ python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --save
   cam1 영상 파일로 시험: 같은 시점 칸 상태가 오프라인 결과와 같음 (빈칸 14 / 점유 25 / 판단불가 7).
 - 지연: 화면 약 0.5초, 칸 상태 변화는 다수결 때문에 1~2초. 불법주차는 원래 60초 정차 후 표시.
 
-## 7. 웹 보기 (브라우저로 2D 맵)
+## 7. 결과 보기 (다른 기기)
+
+세 가지를 같이 켜도 됩니다. 판정은 노트북 한 곳에서만 하고, 보는 쪽은 결과만 받습니다.
+
+| 방법 | 누가 볼 때 | 주소 | 카메라 화면 | 속도 |
+|---|---|---|---|---|
+| **클라우드 `--push`** (추천) | 어디서나 | https://parking-live.cvteam3.workers.dev (고정) | 없음 | 약 0.5초 |
+| 웹 보기 `--serve 8000` | 같은 와이파이 | `http://노트북IP:8000` | 체크하면 1초 1장 | 약 0.5초 |
+| 줌 화면 공유 | 회의 참가자 | 줌 회의 | 노트북 창 그대로 | 줌 화질 |
+
+웹 화면(두 방법 같음): 2D 맵(칸 색 + 차 위치), 빈자리 수 / 판정 칸, 점유·판단불가·차 수·불법주차, 줄별 빈 칸 번호.
+영상이 아니라 **칸 상태(JSON 약 1~2KB)만** 보내고 지도는 브라우저가 그리므로 약한 망에서도 끊기지 않습니다. 보기 전용.
+
+### 7-1. 클라우드 (어디서나, 고정 주소)
+
+```bash
+python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --push https://parking-live.cvteam3.workers.dev
+```
+
+- 노트북이 판정마다 칸 상태를 Cloudflare Worker로 올리고, 보는 사람은 Cloudflare에서 받습니다 (노트북으로 직접 접속하지 않음).
+- 시작할 때 지도·배경을 올리므로 **cam이 바뀌어도 그대로** 씁니다. 노트북이 꺼지면 마지막 상태가 남고 "갱신 지연"이 뜹니다.
+- 측정 (2026-12-12, cam7 영상): 갱신 간격 0.5초 (판정 속도와 같음).
+- 올리기 토큰: `data/cloud_token.txt` (git에 안 올림). **다른 노트북에서 시연할 때는 이 파일을 복사**합니다. 토큰이 없으면 아무도 올릴 수 없습니다.
+- 무료 한도 하루 10만 요청: 기본 간격 0.5초면 약 13시간. 더 오래 켤 때는 `--push-sec 2`.
+- 카메라 화면은 보내지 않습니다 (공개 주소).
+- Worker 코드 `cloud/` (웹 화면은 `tools/live_web.html` 그대로). 고친 뒤 다시 올리기: `cd cloud && npx wrangler deploy`
+  (Cloudflare 계정 cvteam3, 처음 한 번 `npx wrangler login`).
+
+### 7-2. 웹 보기 (같은 와이파이)
 
 ```bash
 python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --serve 8000
@@ -109,62 +166,26 @@ hostname -I        # 첫 번째 주소 = 노트북 IP (예: 192.168.219.103)
 ```
 
 - 같은 와이파이의 폰·노트북 브라우저에서 `http://노트북IP:8000` (같은 노트북이면 `http://127.0.0.1:8000`).
-- 화면: 2D 맵(칸 색 + 차 위치), 빈자리 수 / 판정 칸, 점유·판단불가·차 수·불법주차, 줄별 빈 칸 번호. 카메라 화면은 체크하면 1초에 1장.
-- 영상이 아니라 **칸 상태(JSON 약 1~2KB)만** 보내고 지도는 브라우저가 그리므로, 약한 와이파이에서도 끊기지 않습니다.
-- 여러 명이 동시에 봐도 됩니다. 읽기 전용 (조작 기능 없음).
-- 안 열리면: 노트북과 같은 와이파이인지, 학교 와이파이가 기기끼리 연결을 막는지(이 경우 폰 핫스팟에 둘 다 연결), 방화벽(`sudo ufw allow 8000`).
-
-**다른 망에서 보기 — 클라우드 (추천)**: 노트북이 칸 상태를 Cloudflare Worker로 올리고, 보는 사람은 고정 주소로 봅니다.
-
-```bash
-python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --push https://parking-live.cvteam3.workers.dev
-```
-
-- 보는 주소: **https://parking-live.cvteam3.workers.dev** (항상 같음, 어느 망에서나). `--serve 8000`과 같이 써도 됩니다.
-- 갱신 약 0.5초 (판정 속도와 같음, 2026-12-12 cam7 영상으로 측정). 카메라 화면은 보내지 않습니다 (공개 주소).
-- 노트북이 꺼지면 마지막 상태가 남고 화면 위에 "갱신 지연"이 뜹니다.
-- 올리기 토큰: `data/cloud_token.txt` (git에 안 올림). 없으면 `--push`가 실패하니 다른 노트북에서 할 때는 이 파일을 복사.
-- 무료 한도 하루 10만 요청: 기본 0.5초 간격이면 약 13시간. 더 오래 켤 때는 `--push-sec 2`.
-- Worker 코드는 `cloud/` (웹 화면은 `tools/live_web.html`을 그대로 씀). 고친 뒤 다시 올리기: `cd cloud && npx wrangler deploy`.
-
-**다른 망에서 보기 — 임시 터널**: `--serve 8000`을 켠 채로 다른 터미널에서 둘 중 하나.
-
-```bash
-ssh -R 80:localhost:8000 nokey@localhost.run        # 설치 없음. 출력된 https://xxxx.lhr.life 주소를 보냄
-cloudflared tunnel --url http://localhost:8000      # Cloudflare 임시 터널. https://xxxx.trycloudflare.com
-```
-
-- 주소를 아는 사람은 누구나 볼 수 있습니다 (보기 전용, 카메라를 켜면 영상도 1초 1장). 터널을 끄면(Ctrl+C) 주소가 사라집니다.
-- 둘 다 계정 없는 무료라 주소가 실행할 때마다 바뀌고, 중간에 끊길 수 있습니다 (끊기면 다시 실행해 새 주소를 보냄).
-  2026-12-12 시험: localhost.run 성공 (실시간 갱신 확인), Cloudflare 임시 터널은 429(요청 제한)로 실패.
-- 줌 화면 공유도 그대로 쓸 수 있습니다 (아래).
-
-## 8. 원격 시연 (줌 화면 공유)
-
-1. 계산용 노트북에서 6단계 실행 (`--serve` 를 붙였다면 브라우저 창을 공유해도 됩니다).
-2. 같은 노트북으로 줌 회의 → **화면 공유 → `live (q: quit)` 창** (또는 웹 보기 브라우저 창) 선택.
-3. 공유 창에서 **"비디오 클립에 최적화"** 체크 (움직이는 영상이 덜 끊김).
-4. 보는 사람은 회의에 들어오기만 하면 됩니다 (거리 무관).
-
-- 계산용 노트북은 충전기 연결 + 전원 모드 "성능".
-- 학교 와이파이가 약하면 계산용 노트북만 폰 핫스팟(LTE/5G)으로 줌에 접속해도 됩니다 (폰 영상은 USB라 무관).
-- 오래 켜 둘 때는 절전으로 GPU가 멈추지 않게:
+- 안 열리면: 같은 와이파이인지, 학교 와이파이가 기기끼리 연결을 막는지 (이때는 폰 핫스팟에 둘 다 연결), 방화벽 (`sudo ufw allow 8000`).
+- 예비: 클라우드가 안 될 때 임시 공개 주소 (`--serve 8000`을 켠 채로 다른 터미널, 주소가 매번 바뀌고 느릴 수 있음).
   ```bash
-  systemd-inhibit --what=sleep:idle python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video
+  ssh -R 80:localhost:8000 nokey@localhost.run      # 무료 대역폭 제한이 있어 느림 (2026-12-12 시험)
+  cloudflared tunnel --url http://localhost:8000    # 2026-12-12 시험 때는 429(요청 제한)로 실패
   ```
 
-## (처음 1번) 렌즈 왜곡 확인
+### 7-3. 줌 화면 공유
 
-기본 카메라 앱 영상은 폰이 왜곡을 이미 펴서 저장했습니다 (k1 ≈ 0.006, 가장자리 최대 약 4.5px → 보정 생략).
-IP Webcam은 카메라 원본을 보낼 수 있어 다를 수 있으니 한 번 확인합니다.
-체커보드(내부 코너 8×6, 20mm 칸)를 **화면 네 모서리·가장자리까지** 움직이며 1분 촬영:
+1. 계산용 노트북에서 6단계 실행.
+2. 같은 노트북으로 줌 회의 → **화면 공유 → `live (q: quit)` 창** (또는 웹 보기 브라우저 창) 선택.
+3. 공유 창에서 **"비디오 클립에 최적화"** 체크 (움직이는 영상이 덜 끊김).
 
-```bash
-ffmpeg -i http://127.0.0.1:8081/video -t 60 -c:v libx264 -pix_fmt yuv420p checker_ipwebcam.mp4
-python src/parking/calibrate.py --video checker_ipwebcam.mp4 --pattern 8 6 --square-mm 20 --out checker_ipwebcam_calib.json
-```
-
-왜곡 계수가 0에 가까우면 그대로 사용. 크게 나오면 해당 cam의 `H.json`에서 `undistort: true`로 바꾸고 H를 다시 만듭니다.
+**오래 켜 둘 때**
+- 계산용 노트북은 충전기 연결 + 전원 모드 "성능".
+- 절전으로 GPU가 멈추지 않게:
+  ```bash
+  systemd-inhibit --what=sleep:idle python tools/live.py --cam lotA_cam9 --source http://127.0.0.1:8081/video --push https://parking-live.cvteam3.workers.dev
+  ```
+- live.py는 q·Ctrl+C·kill·터미널 닫기 모두에서 판정 프로세스(GPU)를 정리합니다.
 
 ## 문제 해결
 
@@ -178,3 +199,8 @@ python src/parking/calibrate.py --video checker_ipwebcam.mp4 --pattern 8 6 --squ
 | 칸이 주차선과 어긋남 | 삼각대가 움직였거나 다른 cam의 H 사용 → 4~5단계 다시 |
 | 화면이 끊김 | 브라우저로 스트림을 같이 보고 있지 않은지, 와이파이 주소가 아니라 `127.0.0.1`인지 |
 | 차가 있는데 빈칸으로 깜빡임 | 어두운 차·멀리 있는 차는 YOLO 신뢰도가 낮음 (알려진 한계, cam7 A06) |
+| `클라우드 전송 실패 ... 401` | `data/cloud_token.txt`가 Worker 토큰과 다름 (다른 노트북이면 파일 복사) |
+| `클라우드 전송 실패 ... 403` | 요청 이름(User-Agent) 차단. live.py를 최신으로 (`git pull`) |
+| 클라우드 화면이 "갱신 지연" | 노트북 live.py가 꺼졌거나 인터넷 끊김 (다시 연결되면 터미널에 "다시 연결됨") |
+| 클라우드 화면에 "아직 live.py --push 가 연결되지 않음" | 한 번도 올린 적 없음 → `--push`로 실행 |
+| `Address already in use` (--serve) | 다른 live.py가 8000을 쓰는 중 → 끄거나 `--serve 8001` |
