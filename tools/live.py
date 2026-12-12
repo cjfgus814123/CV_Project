@@ -2,6 +2,7 @@
 
     python tools/live.py --cam lotA_cam9 --source http://폰IP:8080/video          # IP Webcam (안드로이드)
     python tools/live.py --cam lotA_cam1 --source data/clips/lotA_cam1_full/video.mp4   # 파일을 실제 속도로 (시연·검증용)
+    ... --serve 8000   # 웹 보기: 다른 기기 브라우저에서 http://노트북IP:8000 (2D 맵·빈자리 수, 카메라는 켜면 1초 1장)
 
 받기 스레드(항상 최신 프레임 1장만 보관, 밀린 프레임은 버림) / 판정 프로세스(YOLO + 판정, GIL을 피하려고 별도 프로세스) /
 화면(매 프레임 직전 판정 결과를 덧그림).
@@ -11,11 +12,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import multiprocessing as mp
 from queue import Empty
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -132,12 +135,87 @@ def judge_worker(a, in_q, out_q) -> None:
         states = temporal_smooth([h[1] for h in history], len(history))
         for d in dets:
             d["decision_img"] = transform_points(np.float32([np.asarray(d["contact_map"], float).ravel()[:2]]), Hinv)[0]
-        right = draw_map_view(c["bev"], c["slots_bev"], states,
-                              transform_points(np.float32([d["contact_map"] for d in dets]).reshape(-1, 2), M) if dets else [],
+        pts_bev = transform_points(np.float32([d["contact_map"] for d in dets]).reshape(-1, 2), M) if dets else []
+        right = draw_map_view(c["bev"], c["slots_bev"], states, pts_bev,
                               c["uncertain"], [transform_points(d["footprint_map"], M) for d in dets if "footprint_map" in d],
                               c["zones_bev"], [bool(d.get("illegal")) for d in dets], [d.get("track_id") for d in dets])
         out_q.put(dict(dets=dets, states=states, right=right, cars=int(np.median([n for _, n in n_cars])),
-                       illegal=sum(bool(d.get("illegal")) for d in dets), sec=time.time() - t0))
+                       illegal=sum(bool(d.get("illegal")) for d in dets), sec=time.time() - t0, t=t,
+                       cars_bev=[[round(float(x), 1), round(float(y), 1), bool(d.get("illegal"))]
+                                 for (x, y), d in zip(pts_bev, dets)]))
+
+
+class Web:
+    """--serve: 판정 결과를 브라우저로. 영상이 아니라 칸 상태 JSON(SSE)만 보내 느린 와이파이에서도 끊기지 않게.
+    지도는 브라우저가 map.json + bev.png로 직접 그린다. 카메라 화면은 요청할 때만 작은 JPEG."""
+
+    def __init__(self, c: dict, cam: str, port: int):
+        self.cond, self.ver, self.msg, self.left = threading.Condition(), 0, b"", None
+        self.html = (Path(__file__).with_name("live_web.html")).read_bytes()
+        self.bev = cv2.imencode(".png", c["bev"])[1].tobytes()
+        rows = {s["id"]: s.get("row") or s["id"][:1] for s in c["m"]["slots"]}
+        self.map = json.dumps(dict(
+            cam=cam, size=c["bev"].shape[1::-1], illegal=c["illegal"], uncertain=sorted(c["uncertain"]),
+            slots=[dict(id=k, row=rows[k], poly=np.round(np.reshape(v[0], (-1, 2)).astype(float), 1).tolist()) for k, v in c["slots_bev"].items()],
+            zones=[np.round(np.reshape(z, (-1, 2)).astype(float), 1).tolist() for z in c["zones_bev"]])).encode()
+        srv = ThreadingHTTPServer(("0.0.0.0", port), self._handler())
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        print(f"웹 보기: http://<이 노트북 IP>:{port}  (같은 컴퓨터면 http://127.0.0.1:{port})")
+
+    def publish(self, r: dict) -> None:
+        msg = dict(states=r["states"], cars=r["cars"], illegal=r["illegal"], judge_ms=r["sec"] * 1000,
+                   t=r.get("t", 0.0), cars_bev=r.get("cars_bev", []))
+        with self.cond:
+            self.msg, self.ver = json.dumps(msg).encode(), self.ver + 1
+            self.cond.notify_all()
+
+    def _handler(self):
+        web = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # 요청마다 터미널에 찍지 않음
+                pass
+
+            def _send(self, body: bytes, ctype: str) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/":
+                    self._send(web.html, "text/html; charset=utf-8")
+                elif path == "/map.json":
+                    self._send(web.map, "application/json")
+                elif path == "/bev.png":
+                    self._send(web.bev, "image/png")
+                elif path == "/frame.jpg" and web.left is not None:
+                    small = cv2.resize(web.left, (960, round(960 * web.left.shape[0] / web.left.shape[1])))
+                    self._send(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes(), "image/jpeg")
+                elif path == "/events":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    seen = -1
+                    try:
+                        while True:
+                            with web.cond:
+                                web.cond.wait_for(lambda: web.ver != seen, timeout=15)
+                                ver, msg = web.ver, web.msg
+                            self.wfile.write(b"data: " + msg + b"\n\n" if ver != seen and msg else b": ping\n\n")
+                            self.wfile.flush()
+                            seen = ver
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                else:
+                    self.send_error(404)
+
+        return H
 
 
 def main() -> None:
@@ -148,11 +226,13 @@ def main() -> None:
     ap.add_argument("--data", default="data")
     ap.add_argument("--fps", type=float, default=5, help="판정(검출) 횟수/초 상한. 2fps와 10fps 판정이 같았음 (tune)")
     ap.add_argument("--save", default=None, help="화면을 mp4로 저장할 경로 (선택)")
+    ap.add_argument("--serve", type=int, default=None, metavar="PORT", help="웹 보기 포트 (예: 8000). 같은 망의 브라우저에서 2D 맵을 봄")
     a = ap.parse_args()
     if not math.isfinite(a.fps) or a.fps <= 0:
         ap.error("--fps는 양수여야 함")
 
     c = setup(a)
+    web = Web(c, a.cam, a.serve) if a.serve else None
     slots, image_size = c["slots"], c["image_size"]
     ctx = mp.get_context("spawn")  # CUDA는 fork 금지
     in_q, out_q = ctx.Queue(maxsize=1), ctx.Queue()
@@ -192,6 +272,8 @@ def main() -> None:
             if busy:
                 try:
                     r, busy = out_q.get_nowait(), False
+                    if web:
+                        web.publish(r)
                 except Empty:
                     pass
             if not busy and time.monotonic() - last_sent >= 1 / a.fps:  # 판정 프로세스가 놀면 최신 프레임을 보냄
@@ -201,8 +283,10 @@ def main() -> None:
             header = (f"{a.cam} LIVE  t={time.monotonic() - t_start:6.1f}s  free {sum(r['states'][s] == FREE for s in judged)} / {len(judged)}  "
                       f"(unknown {len(slots) - len(judged)})  cars {r['cars']}" + (f"  illegal {r['illegal']}" if c["illegal"] else "")
                       + f"  [judge {r['sec'] * 1000:.0f} ms]")
-            img = split_view(draw_legend(draw_frame_view(grab.frame, r["dets"], c["slots_img"], r["states"], c["uncertain"],
-                                                         c["occ_contours"])), r["right"], header, c["cfg"]["render"]["height"])
+            left = draw_legend(draw_frame_view(grab.frame, r["dets"], c["slots_img"], r["states"], c["uncertain"], c["occ_contours"]))
+            if web:
+                web.left = left
+            img = split_view(left, r["right"], header, c["cfg"]["render"]["height"])
             cv2.imshow(win, img)
             if a.save:
                 if writer is None:

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>주차장 실시간 여석</title>
+<style>
+  :root {
+    --bg: #0d1117; --card: #161b22; --line: #2a313c; --text: #e6edf3; --sub: #8b949e;
+    --free: #2fbf71; --occ: #e5534b; --unk: #6e7681; --illegal: #f0883e; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 "Pretendard", "Noto Sans KR", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 22px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 0; font-weight: 700; }
+  .cam { color: var(--sub); font-size: 14px; }
+  .live { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sub); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--unk); }
+  .live.on .dot { background: var(--free); box-shadow: 0 0 0 0 rgba(47,191,113,.6); animation: pulse 1.6s infinite; }
+  .live.stale .dot { background: var(--illegal); }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(47,191,113,0); } 100% { box-shadow: 0 0 0 0 rgba(47,191,113,0); } }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; padding: 18px 22px; align-items: start; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--sub); letter-spacing: .02em; }
+
+  #mapwrap { display: flex; justify-content: center; }
+  svg { width: 100%; max-height: calc(100vh - 120px); display: block; }
+  .bev { opacity: .5; }
+  .slot { stroke: #0d1117; stroke-width: 2; transition: fill .4s; }
+  .s0 { fill: var(--free); fill-opacity: .78; }
+  .s1, .s2 { fill: var(--occ); fill-opacity: .78; }
+  .s-1 { fill: var(--unk); fill-opacity: .55; }
+  .unc { stroke: #fff; stroke-dasharray: 5 4; stroke-width: 1.5; }
+  .lbl { font-size: 12px; font-weight: 700; fill: #fff; text-anchor: middle; dominant-baseline: middle;
+         paint-order: stroke; stroke: rgba(0,0,0,.55); stroke-width: 3px; pointer-events: none; }
+  .zone { fill: none; stroke: #c9d1d9; stroke-opacity: .5; stroke-dasharray: 8 6; stroke-width: 1.5; }
+  .car { fill: #fff; stroke: #0d1117; stroke-width: 2; }
+  .car.bad { fill: var(--illegal); animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+
+  .hero { display: flex; align-items: baseline; gap: 8px; }
+  .hero b { font-size: 64px; line-height: 1; color: var(--free); font-variant-numeric: tabular-nums; }
+  .hero span { color: var(--sub); font-size: 18px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--occ); overflow: hidden; margin: 12px 0 4px; }
+  .bar i { display: block; height: 100%; background: var(--free); transition: width .4s; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .tile { background: #0d1117; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tile small { color: var(--sub); font-size: 12px; display: block; }
+  .tile b { font-size: 24px; font-variant-numeric: tabular-nums; }
+  .tile.alert b { color: var(--illegal); }
+
+  .row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row .name { width: 44px; font-weight: 700; }
+  .row .cnt { width: 54px; color: var(--sub); font-variant-numeric: tabular-nums; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: rgba(47,191,113,.15); color: var(--free); }
+  .none { color: var(--sub); font-size: 12px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+  .legend span { display: flex; align-items: center; gap: 6px; }
+  .sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+  .side { display: flex; flex-direction: column; gap: 18px; }
+  label.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+  #camimg { width: 100%; border-radius: 8px; margin-top: 10px; display: none; }
+  footer { color: var(--sub); font-size: 12px; padding: 0 22px 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>주차장 실시간 여석</h1>
+  <span class="cam" id="cam"></span>
+  <div class="live" id="live"><span class="dot"></span><span id="livetxt">연결 중…</span></div>
+</header>
+<main>
+  <section class="card"><h2>2D 맵 (위에서 본 주차장)</h2><div id="mapwrap"><svg id="map"></svg></div></section>
+  <aside class="side">
+    <div class="card">
+      <h2>빈자리</h2>
+      <div class="hero"><b id="free">–</b><span>/ <span id="judged">–</span>칸</span></div>
+      <div class="bar"><i id="barfill" style="width:0"></i></div>
+      <div class="tiles">
+        <div class="tile"><small>점유</small><b id="occ">–</b></div>
+        <div class="tile"><small>판단불가</small><b id="unk">–</b></div>
+        <div class="tile"><small>차량 수</small><b id="cars">–</b></div>
+        <div class="tile" id="illtile"><small>불법주차</small><b id="ill">–</b></div>
+      </div>
+    </div>
+    <div class="card"><h2>줄별 빈자리</h2><div id="rows"></div></div>
+    <div class="card">
+      <h2>범례</h2>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--free)"></i>빈칸</span>
+        <span><i class="sw" style="background:var(--occ)"></i>점유</span>
+        <span><i class="sw" style="background:var(--unk)"></i>판단불가</span>
+        <span><i class="sw" style="border:1.5px dashed #fff"></i>불확실 (일부만 보임)</span>
+        <span><i class="sw" style="background:#fff;border-radius:50%"></i>차 위치</span>
+        <span><i class="sw" style="background:var(--illegal);border-radius:50%"></i>불법주차</span>
+      </div>
+    </div>
+    <div class="card">
+      <label class="toggle"><input type="checkbox" id="camtoggle"> 카메라 화면 보기 (1초에 1장)</label>
+      <img id="camimg" alt="카메라 화면">
+    </div>
+  </aside>
+</main>
+<footer id="foot"></footer>
+<script>
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+let M, last = 0;
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  parent.appendChild(e);
+  return e;
+}
+
+fetch("map.json").then(r => r.json()).then(m => {
+  M = m;
+  $("cam").textContent = m.cam;
+  if (!m.illegal) $("illtile").style.display = "none";
+  const svg = $("map");
+  svg.setAttribute("viewBox", `0 0 ${m.size[0]} ${m.size[1]}`);
+  el("image", {href: "bev.png", width: m.size[0], height: m.size[1], class: "bev"}, svg);
+  for (const z of m.zones) el("polygon", {points: z.map(p => p.join(",")).join(" "), class: "zone"}, svg);
+  for (const s of m.slots) {
+    s.el = el("polygon", {points: s.poly.map(p => p.join(",")).join(" "), class: "slot s-1"}, svg);
+    const cx = s.poly.reduce((a, p) => a + p[0], 0) / s.poly.length, cy = s.poly.reduce((a, p) => a + p[1], 0) / s.poly.length;
+    el("text", {x: cx, y: cy - 0.3 * (Math.max(...s.poly.map(p => p[1])) - Math.min(...s.poly.map(p => p[1]))), class: "lbl"}, svg).textContent = s.id;
+  }
+  M.cars = el("g", {}, svg);
+  connect();
+});
+
+function connect() {
+  const es = new EventSource("events");
+  es.onmessage = e => update(JSON.parse(e.data));
+  es.onerror = () => setLive("off", "연결 끊김, 다시 연결 중…");
+}
+
+function setLive(cls, txt) { $("live").className = "live " + cls; $("livetxt").textContent = txt; }
+
+function update(d) {
+  last = Date.now();
+  setLive("on", "LIVE");
+  const rows = {};
+  let free = 0, occ = 0, unk = 0;
+  for (const s of M.slots) {
+    const st = d.states[s.id] ?? -1;
+    s.el.setAttribute("class", `slot s${st}` + (M.uncertain.includes(s.id) ? " unc" : ""));
+    const r = rows[s.row] ??= {free: [], judged: 0};
+    if (st === -1) { unk++; continue; }
+    r.judged++;
+    if (st === 0) { free++; r.free.push(s.id); } else occ++;
+  }
+  const judged = free + occ;
+  $("free").textContent = free; $("judged").textContent = judged;
+  $("occ").textContent = occ; $("unk").textContent = unk;
+  $("cars").textContent = d.cars; $("ill").textContent = d.illegal;
+  $("illtile").classList.toggle("alert", d.illegal > 0);
+  $("barfill").style.width = judged ? (100 * free / judged) + "%" : "0";
+  $("rows").innerHTML = Object.keys(rows).sort().map(k => {
+    const r = rows[k];
+    const chips = r.free.length ? r.free.map(id => `<span class="chip">${id}</span>`).join("") : `<span class="none">빈칸 없음</span>`;
+    return `<div class="row"><span class="name">${k}줄</span><span class="cnt">${r.free.length} / ${r.judged}</span><div class="chips">${chips}</div></div>`;
+  }).join("");
+  M.cars.replaceChildren();
+  for (const [x, y, bad] of d.cars_bev) el("circle", {cx: x, cy: y, r: bad ? 8 : 4.5, class: bad ? "car bad" : "car"}, M.cars);
+  $("foot").textContent = `영상 시각 ${d.t.toFixed(1)}s · 판정 ${Math.round(d.judge_ms)} ms · 갱신 ${new Date().toLocaleTimeString()}`;
+}
+
+setInterval(() => { if (last && Date.now() - last > 3000) setLive("stale", "갱신 지연"); }, 1000);
+
+const img = $("camimg");
+function nextFrame() { if ($("camtoggle").checked) img.src = "frame.jpg?" + Date.now(); }
+img.onload = img.onerror = () => setTimeout(nextFrame, 1000);
+$("camtoggle").onchange = e => { img.style.display = e.target.checked ? "block" : "none"; nextFrame(); };
+</script>
+</body>
+</html>
