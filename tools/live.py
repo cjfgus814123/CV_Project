@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import multiprocessing as mp
@@ -28,7 +29,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 from parking.autoh import lot_polygon
 from parking.detect import detect_frame, load_model
@@ -37,7 +38,7 @@ from parking.illegal import StopDetector
 from parking.io import load_cam, load_config, load_map
 from parking.occupancy import FREE, UNKNOWN, apply_visibility, slot_visibility, slots_from_map, temporal_smooth
 from parking.pipeline import illegal_zone, load_projection, process_frame, slot_occlusion
-from parking.render import draw_frame_view, draw_legend, draw_map_view, split_view
+from parking.render import CLS_NAMES, draw_frame_view, draw_legend, draw_map_view, split_view
 from parking.slot_volume import visible_regions
 from parking.track import Tracker
 
@@ -97,7 +98,7 @@ def setup(a) -> dict:
     if bev is None:
         raise ValueError(f"탑뷰 이미지를 열 수 없음: {bev_path}")
     return dict(
-        cfg=cfg, H=H, image_size=image_size, slots=slots, m=m, vis=vis, occ_mask=occ_mask, hidden=hidden,
+        cfg=cfg, H=H, image_size=image_size, slots=slots, m=m, vis=vis, occ_mask=occ_mask, hidden=hidden, occ_ratio=occ_ratio,
         uncertain=uncertain, zones=zones, M=M, bev=bev,
         slots_img={s["id"]: map_polyline_to_img(s["polygon"], H, ref, closed=True) for s in m["slots"]},
         slots_bev={s["id"]: [transform_points(np.float32(s["polygon"]), M)] for s in m["slots"]},
@@ -105,6 +106,28 @@ def setup(a) -> dict:
         occ_contours=[cv2.approxPolyDP(c, 2, True) for c in cv2.findContours(occ_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
                       if cv2.contourArea(c) > 500] if occ_mask is not None else [],
         illegal=cfg["illegal"]["enabled"] and bool(zones))
+
+
+def explain_slots(dets: list[dict], raw: dict, history: list, slots: dict) -> dict:
+    """칸별 판정 근거 (웹 화면에서 칸을 누르면 보임). 판정은 바꾸지 않고 이미 계산된 값만 모은다.
+    cars: [검출 번호, 'point'(판정 점이 칸 안) | 'box'(옆 칸 차의 바닥 사각형이 겹침), 겹침 비율, 경계까지 여유 m (칸 밖이면 음수)]
+    near: 판정 점이 든 차가 없을 때 가장 가까운 판정 점까지 거리 m. votes: 최근 smooth_sec 동안 상태별 횟수."""
+    pts = [Point(*np.asarray(d["contact_map"], float).ravel()[:2]) for d in dets]
+    out = {}
+    for k, poly in slots.items():
+        cars = []
+        for i, (d, p) in enumerate(zip(dets, pts)):
+            ov = round(float(d.get("overlap", {}).get(k, 0.0)), 2)
+            if d["slot"] == k:
+                m = poly.exterior.distance(p)
+                cars.append([i, "point", ov, round(m if poly.covers(p) else -m, 2)])
+            elif ov >= 0.05:
+                cars.append([i, "box", ov, None])
+        e = {"raw": raw[k], "votes": dict(Counter(str(h[1][k]) for h in history)), "cars": cars}
+        if not any(c[1] == "point" for c in cars) and pts:
+            e["near"] = round(min(poly.distance(p) for p in pts), 1)
+        out[k] = e
+    return out
 
 
 def judge_worker(a, in_q, out_q) -> None:
@@ -148,8 +171,10 @@ def judge_worker(a, in_q, out_q) -> None:
                               c["zones_bev"], [bool(d.get("illegal")) for d in dets], [d.get("track_id") for d in dets])
         out_q.put(dict(dets=dets, states=states, right=right, cars=int(np.median([n for _, n in n_cars])),
                        illegal=sum(bool(d.get("illegal")) for d in dets), sec=time.time() - t0, t=t,
-                       cars_bev=[[round(float(x), 1), round(float(y), 1), bool(d.get("illegal"))]
-                                 for (x, y), d in zip(pts_bev, dets)]))
+                       cars_bev=[[round(float(x), 1), round(float(y), 1), bool(d.get("illegal")),
+                                  CLS_NAMES.get(d["cls"], str(d["cls"])), round(float(d["conf"]), 2), d.get("slot")]
+                                 for (x, y), d in zip(pts_bev, dets)],
+                       expl=explain_slots(dets, raw, history, slots)))
 
 
 class Web:
@@ -163,6 +188,11 @@ class Web:
         rows = {s["id"]: s.get("row") or s["id"][:1] for s in c["m"]["slots"]}
         self.map = json.dumps(dict(
             cam=cam, size=c["bev"].shape[1::-1], illegal=c["illegal"], uncertain=sorted(c["uncertain"]), camera=bool(port),
+            vis={k: round(float(v), 2) for k, v in c["vis"].items()}, occ={k: round(float(v), 2) for k, v in c["occ_ratio"].items()},
+            hidden=sorted(c["hidden"]), th=dict(  # 판정 근거 문장에 쓰는 기준값
+                tau_occupy=c["cfg"]["footprint"]["tau_occupy"], vis_unknown=c["cfg"]["occupancy"]["vis_unknown"],
+                vis_judge=c["cfg"]["occupancy"]["vis_judge"], occ_tau=c["cfg"].get("occlusion", {}).get("tau", 1.0),
+                smooth_sec=c["cfg"]["occupancy"]["smooth_sec"], boundary_tol=c["cfg"]["occupancy"]["boundary_tol_m"]),
             slots=[dict(id=k, row=rows[k], poly=np.round(np.reshape(v[0], (-1, 2)).astype(float), 1).tolist()) for k, v in c["slots_bev"].items()],
             zones=[np.round(np.reshape(z, (-1, 2)).astype(float), 1).tolist() for z in c["zones_bev"]])).encode()
         if port:
@@ -224,7 +254,7 @@ class Web:
 
     def publish(self, r: dict) -> None:
         msg = dict(states=r["states"], cars=r["cars"], illegal=r["illegal"], judge_ms=r["sec"] * 1000,
-                   t=r.get("t", 0.0), cars_bev=r.get("cars_bev", []))
+                   t=r.get("t", 0.0), cars_bev=r.get("cars_bev", []), expl=r.get("expl", {}))
         with self.cond:
             self.msg, self.ver = json.dumps(msg).encode(), self.ver + 1
             self.cond.notify_all()

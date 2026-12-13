@@ -103,6 +103,8 @@ def process_frame(dets: list[dict], H: np.ndarray, slots: dict, cfg: dict,
         # 사각형이 겹친 칸은 판정 점 칸과 같은 줄 바로 옆 칸만 인정 (앞차에 가려 사각형이 밀려도 엉뚱한 칸을 막지 않게)
         overlaps = [{k: r for k, r in ov.items() if s is None or k == s or adjacent(k, s, slots, rows)}
                     for ov, s in zip(overlaps, sids)]
+        for d, ov in zip(out, overlaps):  # 판정 근거 보기용 (live 웹 화면). 판정에는 안 씀
+            d["overlap"] = ov
         st = footprint_states(overlaps, slots, fcfg["tau_occupy"], fcfg["tau_straddle"])
         for s in sids:  # 판정 점이 든 칸은 사각형이 밀려도 항상 점유
             if s is not None and st[s] == FREE:

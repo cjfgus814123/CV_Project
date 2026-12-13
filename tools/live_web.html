@@ -39,6 +39,18 @@
   .zone { fill: none; stroke: #c9d1d9; stroke-opacity: .5; stroke-dasharray: 8 6; stroke-width: 1.5; }
   .car { fill: #fff; stroke: #0d1117; stroke-width: 2; }
   .car.bad { fill: var(--illegal); animation: blink 1s infinite; }
+  .slot { cursor: pointer; }
+  .slot.sel { stroke: #ffd33d; stroke-width: 4; stroke-dasharray: none; }
+  .car.hl { stroke: #ffd33d; stroke-width: 3; }
+  .why h3 { margin: 0 0 8px; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+  .badge { font-size: 13px; padding: 2px 9px; border-radius: 999px; color: #0d1117; font-weight: 700; }
+  .b0 { background: var(--free); } .b1, .b2 { background: var(--occ); } .b-1 { background: var(--unk); }
+  .why ul { list-style: none; margin: 0; padding: 0; }
+  .why li { position: relative; padding: 5px 0 5px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .why li:last-child { border-bottom: 0; }
+  .why li::before { content: ""; position: absolute; left: 0; top: 12px; width: 7px; height: 7px; border-radius: 50%; background: var(--sub); }
+  .why li.occ::before { background: var(--occ); } .why li.free::before { background: var(--free); }
+  .why li.unk::before, .why li.warn::before { background: var(--illegal); }
   @keyframes blink { 50% { opacity: .35; } }
 
   .hero { display: flex; align-items: baseline; gap: 8px; }
@@ -89,6 +101,7 @@
         <div class="tile" id="illtile"><small>불법주차</small><b id="ill">–</b></div>
       </div>
     </div>
+    <div class="card why"><h2>판정 근거</h2><div id="expl"><span class="none">지도에서 칸을 누르면 그 칸을 왜 그렇게 판정했는지 나옵니다.</span></div></div>
     <div class="card"><h2>줄별 빈자리</h2><div id="rows"></div></div>
     <div class="card">
       <h2>범례</h2>
@@ -111,7 +124,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
-let M, last = 0;
+let M, last = 0, sel = decodeURIComponent(location.hash.slice(1)) || null, lastMsg = null;  // 주소 끝 #B07 = 그 칸 근거를 바로 보기
+const NAME = {"0": "빈칸", "1": "점유", "2": "점유", "-1": "판단불가"};
+const pct = x => Math.round(x * 100) + "%";
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -131,6 +146,7 @@ fetch("map.json").then(r => r.json()).then(m => {
   for (const z of m.zones) el("polygon", {points: z.map(p => p.join(",")).join(" "), class: "zone"}, svg);
   for (const s of m.slots) {
     s.el = el("polygon", {points: s.poly.map(p => p.join(",")).join(" "), class: "slot s-1"}, svg);
+    s.el.addEventListener("click", () => { sel = sel === s.id ? null : s.id; if (lastMsg) update(lastMsg); else explain(null); });
     const cx = s.poly.reduce((a, p) => a + p[0], 0) / s.poly.length, cy = s.poly.reduce((a, p) => a + p[1], 0) / s.poly.length;
     el("text", {x: cx, y: cy - 0.3 * (Math.max(...s.poly.map(p => p[1])) - Math.min(...s.poly.map(p => p[1]))), class: "lbl"}, svg).textContent = s.id;
   }
@@ -146,14 +162,45 @@ function connect() {
 
 function setLive(cls, txt) { $("live").className = "live " + cls; $("livetxt").textContent = txt; }
 
+function explain(d) {
+  const box = $("expl");
+  if (!sel || !d) {
+    box.innerHTML = `<span class="none">${sel ? "판정 결과를 기다리는 중…" : "지도에서 칸을 누르면 그 칸을 왜 그렇게 판정했는지 나옵니다."}</span>`;
+    return [];
+  }
+  const T = M.th, e = d.expl?.[sel] ?? {cars: [], votes: {}}, st = d.states[sel] ?? -1;
+  const vis = M.vis[sel] ?? 0, occ = M.occ[sel] ?? 0, L = [];
+  if (vis < T.vis_unknown) L.push(["unk", `칸이 화면에 ${pct(vis)}만 보임 (기준 ${pct(T.vis_unknown)} 미만) → 판단하지 않음`]);
+  else if (vis < T.vis_judge) L.push(["warn", `칸이 화면에 ${pct(vis)}만 보임 → 판정하되 '불확실'(점선) 표시`]);
+  else L.push(["", `칸이 화면에 ${pct(vis)} 보임`]);
+  if (occ >= T.occ_tau) L.push(["warn", `나무·기둥이 칸 바닥의 ${pct(occ)}를 가림 (기준 ${pct(T.occ_tau)}) → 차가 안 보이면 빈칸 대신 판단불가` + (st !== -1 ? " (지금은 차가 보여 판정함)" : "")]);
+  else if (occ >= 0.05) L.push(["", `나무·기둥 가림 ${pct(occ)} (기준 ${pct(T.occ_tau)} 미만이라 영향 없음)`]);
+  for (const [i, how, ov, m] of [...e.cars].sort((a, b) => (a[1] === "point" ? 0 : 1) - (b[1] === "point" ? 0 : 1))) {
+    const c = d.cars_bev[i], who = `${c[3]} (YOLO 신뢰도 ${c[4].toFixed(2)})`;
+    if (how === "point") {
+      L.push(["occ", m >= 0 ? `${who}의 판정 점이 칸 안, 경계까지 ${m.toFixed(2)}m` + (m < 0.3 ? " (경계에 가까워 흔들릴 수 있음)" : "")
+                           : `${who}의 판정 점이 칸 밖 ${(-m).toFixed(2)}m (허용 ${T.boundary_tol}m 안) → 가장 가까운 이 칸에 배정`]);
+    } else {
+      const big = ov >= T.tau_occupy;
+      L.push([big ? "occ" : "", `${c[5] ? c[5] + " 칸의" : "통로의"} ${who}의 바닥 사각형이 이 칸과 ${pct(ov)} 겹침 (기준 ${pct(T.tau_occupy)}) → ${big ? "이 칸도 점유" : "무시"}`]);
+    }
+  }
+  if (!e.cars.some(c => c[1] === "point")) L.push(["free", e.near != null ? `판정 점이 이 칸에 들어온 차 없음 (가장 가까운 판정 점 ${e.near}m)` : "검출된 차 없음"]);
+  const votes = Object.entries(e.votes).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${NAME[s]} ${n}번`).join(", ");
+  L.push(["", `최근 ${T.smooth_sec}초 판정 ${votes} → 다수결 ${NAME[st]}` + (e.raw !== undefined && e.raw !== st ? ` (이번 판정만 보면 ${NAME[e.raw]})` : "")]);
+  box.innerHTML = `<h3>${sel} <span class="badge b${st}">${NAME[st]}</span></h3><ul>` + L.map(([c, t]) => `<li class="${c}">${t}</li>`).join("") + "</ul>";
+  return e.cars.map(c => c[0]);
+}
+
 function update(d) {
+  lastMsg = d;
   last = Date.now();
   setLive("on", "LIVE");
   const rows = {};
   let free = 0, occ = 0, unk = 0;
   for (const s of M.slots) {
     const st = d.states[s.id] ?? -1;
-    s.el.setAttribute("class", `slot s${st}` + (M.uncertain.includes(s.id) ? " unc" : ""));
+    s.el.setAttribute("class", `slot s${st}` + (M.uncertain.includes(s.id) ? " unc" : "") + (s.id === sel ? " sel" : ""));
     const r = rows[s.row] ??= {free: [], judged: 0};
     if (st === -1) { unk++; continue; }
     r.judged++;
@@ -170,8 +217,10 @@ function update(d) {
     const chips = r.free.length ? r.free.map(id => `<span class="chip">${id}</span>`).join("") : `<span class="none">빈칸 없음</span>`;
     return `<div class="row"><span class="name">${k}줄</span><span class="cnt">${r.free.length} / ${r.judged}</span><div class="chips">${chips}</div></div>`;
   }).join("");
+  const hl = explain(d);
   M.cars.replaceChildren();
-  for (const [x, y, bad] of d.cars_bev) el("circle", {cx: x, cy: y, r: bad ? 8 : 4.5, class: bad ? "car bad" : "car"}, M.cars);
+  d.cars_bev.forEach(([x, y, bad], i) =>
+    el("circle", {cx: x, cy: y, r: bad ? 8 : hl.includes(i) ? 7 : 4.5, class: (bad ? "car bad" : "car") + (hl.includes(i) ? " hl" : "")}, M.cars));
   $("foot").textContent = `영상 시각 ${d.t.toFixed(1)}s · 판정 ${Math.round(d.judge_ms)} ms · 갱신 ${new Date().toLocaleTimeString()}`;
 }
 
