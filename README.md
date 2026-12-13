@@ -136,6 +136,7 @@ GUI 도구(setup_cam, build_map, label_gt)는 OpenCV 창으로 열리며 키 안
 - [docs/guide_live.md](docs/guide_live.md): 실시간 시연 (폰 USB 연결 → 새 위치 H → 실행 → 줌 화면 공유)
 - [docs/guide_new_video.md](docs/guide_new_video.md): 새 영상 추가 (촬영 → 등록 → 점 찍기 → 처리 → 평가)
 - [docs/guide_labeling.md](docs/guide_labeling.md): 팀원 GT 라벨링
+- [docs/guide_xai.md](docs/guide_xai.md): 판정 근거 보기 (웹 칸 클릭, EigenCAM, 박스 가리기 민감도)
 - [CLAUDE.md](CLAUDE.md): 설계 기준과 모든 결정의 근거·실험 수치
 
 ## 코드 구조

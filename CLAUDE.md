@@ -447,7 +447,7 @@ E02,lotA_cam1_staged,pass_through,AISLE1,150.0,158.0
 CV_Project/                   # 저장소 루트
   CLAUDE.md
   README.md                   # 설치, 실행 방법, 결과 예시 (그림: docs/images/)
-  docs/                       # guide_live.md (실시간), guide_new_video.md (새 영상), guide_labeling.md (라벨링), images/
+  docs/                       # guide_live.md (실시간), guide_new_video.md (새 영상), guide_labeling.md (라벨링), guide_xai.md (XAI), images/
   requirements.txt            # 버전 고정
   pyproject.toml              # src 레이아웃 패키지(pip install -e .), pytest 설정
   configs/default.yaml        # 모델, imgsz, conf, 클래스, 샘플링 fps, 칸·차 표준 크기, 임계값
@@ -476,6 +476,7 @@ CV_Project/                   # 저장소 루트
     make_occluder.py          # SegFormer(ADE20K)로 cam 기준 프레임의 나무·기둥 마스크 → occluder.png
     xai_eigencam.py           # YOLO가 어디를 보는지 EigenCAM 그림 (판정에 영향 없음). 층 10(backbone C2PSA)+19(neck P4), 부호는 평균 활성 반대 쪽.
                               # 층·부호는 tune cam3 프레임 3000·15000에서 정함 (박스 안/밖 열 층10 0.85/0.24, 층16 0.01/0.07 실패). test 그림(cam7 A06·A08)은 설명용으로만 씀
+                              # --box: 박스 하나의 가리기 민감도 (클래스별 점수 근거). cam4 A05 트럭 = car 0.42 / truck 0.21로 점수가 갈림, truck 근거는 적재함 앞판·뒷문뿐 (docs/guide_xai.md)
     live.py                   # 실시간 Split-View (폰 IP Webcam USB 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로. --serve PORT = 웹 보기 (live_web.html, 칸 상태 SSE), --push URL = 클라우드 웹 보기 (cloud/ Cloudflare Worker + Durable Object, https://parking-live.cvteam3.workers.dev). 웹에서 칸을 누르면 판정 근거(XAI: 가시·가림 비율, 판정 점 여유, 사각형 겹침, 다수결) 표시 (`live.explain_slots`, 판정에 영향 없음). 절차는 docs/guide_live.md
   eval/
     evaluate.py               # 지표 계산, 혼동행렬, 조건·거리별 표
