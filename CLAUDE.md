@@ -474,6 +474,8 @@ CV_Project/                   # 저장소 루트
     sample_frames.py          # GT용 프레임 샘플링
     label_gt.py               # 칸 클릭으로 0→1→2→-1 순환, CSV 저장
     make_occluder.py          # SegFormer(ADE20K)로 cam 기준 프레임의 나무·기둥 마스크 → occluder.png
+    xai_eigencam.py           # YOLO가 어디를 보는지 EigenCAM 그림 (판정에 영향 없음). 층 10(backbone C2PSA)+19(neck P4), 부호는 평균 활성 반대 쪽.
+                              # 층·부호는 tune cam3 프레임 3000·15000에서 정함 (박스 안/밖 열 층10 0.85/0.24, 층16 0.01/0.07 실패). test 그림(cam7 A06·A08)은 설명용으로만 씀
     live.py                   # 실시간 Split-View (폰 IP Webcam USB 스트림 또는 파일을 실제 속도로), 판정은 process_frame 그대로. --serve PORT = 웹 보기 (live_web.html, 칸 상태 SSE), --push URL = 클라우드 웹 보기 (cloud/ Cloudflare Worker + Durable Object, https://parking-live.cvteam3.workers.dev). 웹에서 칸을 누르면 판정 근거(XAI: 가시·가림 비율, 판정 점 여유, 사각형 겹침, 다수결) 표시 (`live.explain_slots`, 판정에 영향 없음). 절차는 docs/guide_live.md
   eval/
     evaluate.py               # 지표 계산, 혼동행렬, 조건·거리별 표

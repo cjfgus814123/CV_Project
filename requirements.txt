@@ -6,3 +6,6 @@ ultralytics==8.4.215
 pytest==9.2.0
 lap==0.5.14             # ultralytics ByteTrack 의존성 (3차)
 transformers==5.20.2    # 나무·기둥 가림 마스크 (SegFormer ADE20K, occluder.png 만들 때만)
+grad-cam==1.5.7         # EigenCAM 그림 (tools/xai_eigencam.py만). pip install --no-deps grad-cam ttach scikit-learn (opencv-python-headless가 같이 깔려 GUI가 깨지는 것 방지)
+ttach==0.0.3
+scikit-learn==1.7.2     # grad-cam 의존성
